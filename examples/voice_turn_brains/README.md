@@ -35,8 +35,12 @@ Example direct invocation from the DSPx repository root:
 
 ```bash
 export DSPX_PROVIDER=openai-compatible
-export DSPX_OPENAI_COMPAT_API_BASE=http://127.0.0.1:1234/v1
-export DSPX_OPENAI_COMPAT_MODEL=baseline-text
+# soma (infra/soma) serves the workstation's OpenAI-compatible text lane; override to use another server.
+export DSPX_OPENAI_COMPAT_API_BASE="${DSPX_OPENAI_COMPAT_API_BASE:-http://127.0.0.1:1200/v1}"
+# DSPx checks that the server echoes the requested model id, and soma echoes its upstream id,
+# so request that id rather than the `baseline-text` alias.
+export DSPX_OPENAI_COMPAT_MODEL="${DSPX_OPENAI_COMPAT_MODEL:-$(curl -s "$DSPX_OPENAI_COMPAT_API_BASE/models" | jq -r '.data[0].root')}"
+export DSPX_POLICY_ALLOW_NETWORK_MUTATE=1
 export DSPX_TRUSTED_PROGRAM_ROOTS="$PWD"
 
 inputs=$(mktemp "${TMPDIR}/voice-turn-inputs.XXXXXX.json")

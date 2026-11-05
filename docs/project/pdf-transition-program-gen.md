@@ -128,8 +128,8 @@ Live provider (checked 2026-10-08, AK6820): the May replays used `dspy-lm-auth`,
 
 ```bash
 DSPX_POLICY_ALLOW_NETWORK_MUTATE=1 DSPX_PROVIDER=openai-compatible \
-DSPX_OPENAI_COMPAT_API_BASE=http://127.0.0.1:1234/v1 \
-DSPX_OPENAI_COMPAT_MODEL="$(curl -s http://127.0.0.1:1234/v1/models | jq -r '.data[0].root')" \
+DSPX_OPENAI_COMPAT_API_BASE="${DSPX_OPENAI_COMPAT_API_BASE:-http://127.0.0.1:1200/v1}" \
+DSPX_OPENAI_COMPAT_MODEL="$(curl -s "${DSPX_OPENAI_COMPAT_API_BASE:-http://127.0.0.1:1200/v1}/models" | jq -r '.data[0].root')" \
 DSPX_OPENAI_COMPAT_TIMEOUT=1500 MLFLOW_ENABLE=0 \
 uv run --package dspx-core -q python "$CANDIDATE/direct_run.py" --inputs in.json --outdir out
 ```
