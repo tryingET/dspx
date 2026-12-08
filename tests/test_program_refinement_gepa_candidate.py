@@ -1238,3 +1238,36 @@ def test_program_refine_materialize_gepa_candidate_rejects_path_overlap_and_syml
     assert "contains a symlink" in (symlink.stdout + symlink.stderr)
     assert not (tmp_path / "program-gepa-candidate").exists()
     assert _hash_tree(program_root) == before
+
+
+def test_materialized_gepa_candidate_passes_program_run_surface_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AK8370 regression: GEPA candidate program.py must not emit denied methods like path.open."""
+    from dspx.services.program_runtime_episode import (
+        _verify_generated_program_surfaces_safety,
+    )
+
+    _setup_env(tmp_path, monkeypatch)
+    program_root = _materialize_source(tmp_path)
+    gepa_result = _write_ready_gepa_result(tmp_path, program_root)
+    outdir = tmp_path / "program-gepa-candidate"
+
+    result = runner.invoke(
+        app,
+        [
+            "program-refine",
+            "materialize-gepa-candidate",
+            "--manifest",
+            str(program_root / "manifest.json"),
+            "--gepa-result",
+            str(gepa_result),
+            "--outdir",
+            str(outdir),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    program_source = (outdir / "program.py").read_text(encoding="utf-8")
+    assert ".open(" not in program_source
+    _verify_generated_program_surfaces_safety(outdir)
