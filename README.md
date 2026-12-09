@@ -362,6 +362,7 @@ just monorepo-check
 - [Developer workflow](docs/project/developer_workflow.md)
 - [First local loop](docs/project/first-local-loop.md)
 - [Program generation walkthrough](docs/project/program-gen-walkthrough.md)
+- [Voice-turn routing: current Soma settings and historical artifacts](docs/project/voice-turn-routing.md)
 - [Program synthesis boundary](docs/project/program-synthesis-boundary.md)
 - [Verdict classification and source-owner contract](docs/project/dspx-verdict-classification-and-source-owner-contract.md)
 - [Generated-program evidence boundaries](docs/project/generated-program-evidence-surface-boundaries.md)
