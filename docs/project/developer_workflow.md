@@ -117,6 +117,23 @@ just ci-test-shards                                       # complete offline Git
 just ci-package                                           # exact Core-wheel journey/release-claim truth + Forge smoke
 ```
 
+**Local `ci-package` under heavy-job.** Resolve the runner's `TMPDIR` *inside*
+its child shell, before the disposable venv is created. From the repo root,
+substitute the current task ID for `AK-NNNN`:
+
+```bash
+AI_SOCIETY_SCRATCH_ROOT=/scratch/ai-society-scratch \
+  heavy-job run --label dspx-ci-package --task AK-NNNN -- \
+  bash -c 'set -eu; TMPDIR=$(realpath -e -- "$TMPDIR"); export TMPDIR; exec just ci-package'
+```
+
+The short runner path is a symlink. Python caches can embed that spelling of the
+installed source filename, while the verifier compiles against the physical
+venv path. The files can then differ byte-for-byte even for the same wheel.
+Using the physical path from the start keeps the cache check intact. If drift
+persists on a physical path, investigate it; do not delete or regenerate the
+installed caches to make verification pass.
+
 Generic `repo-loop-validation-v1` aliases for orchestration prompts:
 
 ```bash
