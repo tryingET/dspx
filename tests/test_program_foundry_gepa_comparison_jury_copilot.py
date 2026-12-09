@@ -944,8 +944,26 @@ def test_pinned_owner_block_matches_exact_source_clone(tmp_path: Path) -> None:
     assert pins["lock_sha256"] == OWNER_LOCK_SHA256
     assert pins["modules"] == _OWNER_MODULES
     assert pins["extra_files"] == _EXTRA_OWNER_FILES
-    from dspx.services.program_foundry_gepa_comparison_jury_owner import (
-        verify_foundry_jury_owner_source,
+    # The verifier requires no bytecode writes at interpreter startup, not a
+    # change to the shared pytest worker's runtime state.
+    verified = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "from dspx.services.program_foundry_gepa_comparison_jury_owner "
+            "import verify_foundry_jury_owner_source\n"
+            "print(json.dumps(verify_foundry_jury_owner_source(Path(sys.argv[1]))))",
+            str(root),
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=30,
     )
-
-    assert verify_foundry_jury_owner_source(root)["commit"] == OWNER_COMMIT
+    identity = json.loads(verified.stdout)
+    assert identity["commit"] == pins["commit"]
+    assert identity["tree"] == pins["tree"]
