@@ -422,8 +422,13 @@ class TypedProviderOracleSemanticBackend:
         )
 
     def analyze(self, request: OracleSemanticRequest) -> OracleSemanticResult:
-        from dspy import LMRequest, LMResponse, LMTransportError
-        from dspy.core.types import LMMessage, LMTextPart
+        from dspy.lm15 import (
+            Message as LMMessage,
+            Request as LMRequest,
+            Response as LMResponse,
+            TextPart as LMTextPart,
+            TransportError as LMTransportError,
+        )
 
         if self._indeterminate:
             raise ProgramOracleSemanticBackendError(
@@ -439,11 +444,18 @@ class TypedProviderOracleSemanticBackend:
         try:
             typed_request = LMRequest(
                 model=self.lm.model,
-                messages=[LMMessage(role="user", parts=[LMTextPart(text=prompt)])],
+                messages=(LMMessage(role="user", parts=(LMTextPart(text=prompt),)),),
             )
-            response = self.lm(request=typed_request)
+            response = self.lm(typed_request)
         except LMTransportError as exc:
             code = str(getattr(exc, "code", "") or "")
+            if code not in {
+                EffectDisposition.PREFLIGHT_REJECTED.value,
+                EffectDisposition.COMPLETED_FAILURE.value,
+                EffectDisposition.EFFECT_INDETERMINATE.value,
+            }:
+                cause = getattr(exc, "__cause__", None)
+                code = str(getattr(cause, "code", "") or code)
             observed = _observed_attempt(self.lm)
             if code == EffectDisposition.EFFECT_INDETERMINATE.value or (
                 observed.get("terminal_effect")

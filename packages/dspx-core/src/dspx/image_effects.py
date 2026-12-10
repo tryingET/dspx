@@ -9,8 +9,14 @@ import time
 from typing import TYPE_CHECKING, cast
 
 import httpx
-from dspy import BaseLM, LMRequest, LMResponse
-from dspy.core.types import LMUsage
+from dspy import BaseLM
+from dspy.lm15 import (
+    Message as LMMessage,
+    Request as LMRequest,
+    Response as LMResponse,
+    TextPart as LMTextPart,
+    Usage as LMUsage,
+)
 
 from .image_admission import CEILINGS, ImageContractError, parse_json, require, sha
 from .image_records import publish, read_record
@@ -79,9 +85,14 @@ def typed_provider_response(
     else:
         raise ValueError("provider result is not from an allowlisted provider")
     provider_data["effect_disposition"] = result.effect_disposition.value
-    return LMResponse.from_text(
-        result.text,
+    return LMResponse(
+        id=None,
         model=lm.model,
+        message=LMMessage(
+            role="assistant",
+            parts=(LMTextPart(text=result.text),),
+        ),
+        finish_reason="stop",
         usage=LMUsage(
             input_tokens=usage_data.get("input_tokens"),
             output_tokens=usage_data.get("output_tokens"),
@@ -317,12 +328,11 @@ def invoke_image_lm(
         raise ImageContractError("image_custody") from None
     active = require_privacy()
     active.check()
-    request = kwargs.get("request")
+    request = items[0] if len(items) == 1 and not kwargs else kwargs.get("request")
     if type(request) is not LMRequest:
         raise ImageContractError("image_admission_invalid") from None
     require(
-        not items
-        and set(kwargs) == {"request"}
+        ((len(items) == 1 and not kwargs) or (not items and set(kwargs) == {"request"}))
         and active.lm is lm
         and active.session is session
         and lm.cache is False,
@@ -330,7 +340,7 @@ def invoke_image_lm(
     )
     with lm._operation_lock, session.transaction("dspy_lm") as tx:
         try:
-            result = BaseLM.__call__(lm, request=request)
+            result = BaseLM.__call__(lm, request)
             active.check()
             if type(result) is not LMResponse or not tx.result_completed:
                 raise ImageContractError("image_finalization") from None

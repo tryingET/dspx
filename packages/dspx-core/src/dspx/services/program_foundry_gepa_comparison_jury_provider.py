@@ -159,14 +159,14 @@ class FoundryJuryJSONAdapter(dspy.JSONAdapter):
         )
         configured["response_format"] = {"type": "json_object"}
         processed = self._call_preprocess(lm, configured, signature, inputs)
-        messages = self.format(processed, demos, inputs)
-        request = self._render_request(lm, configured, cast(list[Any], messages))
-        call_data = self._legacy_call_kwargs(request)
-        raw_messages = call_data.pop("messages", None)
-        for key in ("cache", "rollout_id", "response_format"):
-            call_data.pop(key, None)
-        if call_data or not isinstance(raw_messages, list):
-            closed_failure("adapter_call_configuration_drift")
+        prompt = self.format(processed, demos, inputs)
+        raw_messages: list[dict[str, object]] = []
+        if getattr(prompt, "system", None) is not None:
+            raw_messages.append({"role": "system", "content": prompt.system})
+        for msg in getattr(prompt, "messages", ()):
+            parts = getattr(msg, "parts", ())
+            text = "".join(getattr(p, "text", "") for p in parts if hasattr(p, "text"))
+            raw_messages.append({"role": getattr(msg, "role", None), "content": text})
         backend_messages = []
         for message in raw_messages:
             if not isinstance(message, Mapping):
@@ -218,13 +218,19 @@ class FoundryJuryJSONAdapter(dspy.JSONAdapter):
             self._local_terminal = True
             raise
         try:
-            return self._call_postprocess(
-                processed,
-                signature,
-                [cast(str, output_text)],
-                lm,
-                configured,
+            from dspy.lm15 import Message, Response, TextPart, Usage
+
+            lm_response = Response(
+                id=None,
+                model=self._model,
+                message=Message(
+                    role="assistant",
+                    parts=(TextPart(text=cast(str, output_text)),),
+                ),
+                finish_reason="stop",
+                usage=Usage(),
             )
+            return self._call_postprocess(processed, signature, [lm_response])
         except BaseException:
             self._custodian.latch_closed_after_completed_call()
             self._local_terminal = True

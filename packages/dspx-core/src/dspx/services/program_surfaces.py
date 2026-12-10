@@ -400,12 +400,17 @@ def _close_runtime_lm() -> None:
 
 
 def _provider_error_code(error: BaseException) -> str | None:
-    code = getattr(error, 'code', None)
-    return code if code in {
+    allowed = {
         'preflight_rejected',
         'completed_failure',
         'effect_indeterminate',
-    } else None
+    }
+    code = getattr(error, 'code', None)
+    if code in allowed:
+        return code
+    cause = getattr(error, '__cause__', None)
+    cause_code = getattr(cause, 'code', None) if cause is not None else None
+    return cause_code if cause_code in allowed else None
 
 
 def _active_mlflow_run_id() -> str | None:

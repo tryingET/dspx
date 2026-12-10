@@ -99,7 +99,7 @@ def test_gepa_optimize_isolated_compile_save_leaves_no_threads_or_children(
     assert result.out_dir == out_dir
     assert (out_dir / "manifest.json").is_file()
     manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["dspy_version"] == "3.3.1"
+    assert manifest["dspy_version"] == "3.5.0"
     assert manifest["gepa_version"] == "0.1.4"
     assert manifest["gepa"]["run_stats"]["candidate_count"] >= 1
     assert manifest["gepa"]["run_stats"]["total_metric_calls"] >= 1
@@ -185,7 +185,7 @@ def test_gepa_optimize_child_preserves_lm_transport_error_identity() -> None:
         f"raise SystemExit({CHILD_EXIT_ERROR})"
     )
 
-    with pytest.raises(dspy.LMTransportError) as captured:
+    with pytest.raises(dspy.lm15.TransportError) as captured:
         run_gepa_optimize_child(
             {"probe": True},
             argv=(sys.executable, "-B", "-c", script),
@@ -194,7 +194,6 @@ def test_gepa_optimize_child_preserves_lm_transport_error_identity() -> None:
         )
 
     assert captured.value.code == "effect_indeterminate"
-    assert captured.value.model == "stub/echo"
     assert captured.value.provider == "StubProvider"
     assert _live_child_pids() == b""
 

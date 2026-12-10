@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Mapping, cast
+from typing import Any, Mapping
 
 import dspy
-from dspy.adapters.base import legacy_outputs_from_lm_response
+from dspy.lm15 import Message, Response, TextPart, Usage
 
 from dspx.services.provider_outcome_receipt_contract import canonical_json, sha256
 from dspx.services.soomfon_evaluation_provider import (
@@ -95,13 +95,17 @@ class SoomfonJSONAdapter(dspy.JSONAdapter):
             raise SoomfonProviderError("adapter_call_configuration_drift")
         configured["response_format"] = {"type": "json_object"}
         processed = self._call_preprocess(lm, configured, signature, inputs)
-        messages = self.format(processed, demos, inputs)
-        request = self._render_request(lm, configured, cast(list[Any], messages))
-        call_data = self._legacy_call_kwargs(request)
-        raw_messages = cast(list[dict[str, Any]], call_data.pop("messages"))
+        prompt = self.format(processed, demos, inputs)
+        raw_messages: list[dict[str, Any]] = []
+        if getattr(prompt, "system", None) is not None:
+            raw_messages.append({"role": "system", "content": prompt.system})
+        for msg in getattr(prompt, "messages", ()):
+            parts = getattr(msg, "parts", ())
+            text = "".join(getattr(p, "text", "") for p in parts if hasattr(p, "text"))
+            raw_messages.append({"role": getattr(msg, "role", None), "content": text})
         semantic_hash, call_data = self._exact_semantic_request(
             messages=raw_messages,
-            call_kwargs=call_data,
+            call_kwargs=configured,
         )
 
         def invoke(receipt: object) -> object:
@@ -118,13 +122,27 @@ class SoomfonJSONAdapter(dspy.JSONAdapter):
                 semantic_request_sha256=semantic_hash,
                 invoke=invoke,
             )
-            legacy_response = cast(list[dict[str, Any] | str | None], raw_response)
-            normalized = self._normalize_legacy_outputs(legacy_response, request)
-            maybe_outputs = legacy_outputs_from_lm_response(normalized)
-            if any(item is None for item in maybe_outputs):
+            if not isinstance(raw_response, list) or not raw_response:
                 raise SoomfonProviderError("owner_lm_response_shape_drift")
-            outputs = cast(list[dict[str, Any] | str], maybe_outputs)
-            return self._call_postprocess(processed, signature, outputs, lm, configured)
+            responses: list[Response] = []
+            for item in raw_response:
+                if isinstance(item, Response):
+                    responses.append(item)
+                elif isinstance(item, str):
+                    responses.append(
+                        Response(
+                            id=None,
+                            model=str(getattr(lm, "model", "")),
+                            message=Message(
+                                role="assistant", parts=(TextPart(text=item),)
+                            ),
+                            finish_reason="stop",
+                            usage=Usage(),
+                        )
+                    )
+                else:
+                    raise SoomfonProviderError("owner_lm_response_shape_drift")
+            return self._call_postprocess(processed, signature, responses)
         except BaseException:
             self._local_terminal = True
             raise

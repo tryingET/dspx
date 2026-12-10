@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import cast
 
 import dspy
-from dspy.core.types import LMImagePart, LMTextPart
+from dspy.lm15 import ImagePart as LMImagePart, TextPart as LMTextPart
 
 from .image_admission import (
     CEILINGS,
@@ -170,10 +170,18 @@ def _prepare(
         context.input_raw,
     )
     active.context = context
-    messages = active.formatter.format(signature, [], context.materialized())
+    formatted = active.formatter.format(signature, [], context.materialized())
     preview = RequestPreview({"model": model, "limits": ceilings}, context)
     ports = []
     cursor = 0
+    if isinstance(formatted, tuple) and len(formatted) == 2:
+        system_text, messages = formatted
+        if system_text is not None:
+            ports.append(
+                ProviderPartsMessage("system", (ProviderTextPart(system_text),))
+            )
+    else:
+        messages = formatted
     for message in messages:
         parts: list[ProviderTextPart | ProviderImagePart] = []
         for part in message.parts:

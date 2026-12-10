@@ -7,8 +7,12 @@ from __future__ import annotations
 from collections.abc import Mapping as MappingABC
 from typing import Any, cast
 
-from dspy import LMRequest, LMResponse
-from dspy.core.types import LMMessage, LMTextPart
+from dspy.lm15 import (
+    Message as LMMessage,
+    Request as LMRequest,
+    Response as LMResponse,
+    TextPart as LMTextPart,
+)
 
 from dspx.dspy_typed_lm import DSPyTypedLMAdapter
 from dspx.openai_compatible_provider import (
@@ -252,9 +256,9 @@ def invoke_provider(
     if max_tokens is not None:
         raise ValueError("typed provider invocation does not support max_tokens")
     response = lm(
-        request=LMRequest(
+        LMRequest(
             model=lm.model,
-            messages=[LMMessage(role="user", parts=[LMTextPart(text=prompt)])],
+            messages=(LMMessage(role="user", parts=(LMTextPart(text=prompt),)),),
         )
     )
     if not isinstance(response, LMResponse) or not isinstance(response.text, str):

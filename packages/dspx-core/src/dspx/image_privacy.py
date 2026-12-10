@@ -18,7 +18,12 @@ from typing import Any, Iterator
 
 import dspy
 from dspy.adapters.chat_adapter import ChatAdapter
-from dspy.core.types import LMImagePart, LMMessage, LMRequest, LMTextPart
+from dspy.lm15 import (
+    ImagePart as LMImagePart,
+    Message as LMMessage,
+    Request as LMRequest,
+    TextPart as LMTextPart,
+)
 from dspy.clients.base_lm import GLOBAL_HISTORY
 
 from .image_admission import ImageContractError, digest, require, sha
@@ -45,8 +50,7 @@ def _sdk_methods():
         dspy.Predict._forward_postprocess,
         dspy.BaseLM.__call__,
         dspy.BaseLM.__init__,
-        dspy.BaseLM._prepare_lm_call,
-        dspy.BaseLM._finalize_lm_response,
+        dspy.BaseLM._check_engines,
         dspy.BaseLM.update_history,
         ChatAdapter.__call__,
         ChatAdapter.__init__,
@@ -66,10 +70,11 @@ _METHOD_CODE = tuple(
 
 
 def runtime_identity() -> str:
-    require(importlib.metadata.version("dspy") == "3.3.1", "image_privacy")
+    require(importlib.metadata.version("dspy") == "3.5.0", "image_privacy")
     owners = [
-        "dspy.core.types",
+        "dspy.lm15",
         "dspy.clients.base_lm",
+        "dspy.clients.engines.base",
         "dspy.utils.callback",
         "dspy.primitives.module",
         "dspy.predict.predict",
@@ -415,7 +420,11 @@ class BoundedImageChatAdapter(ChatAdapter):
             "image_admission_invalid",
         )
         try:
-            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+            processed = self._call_preprocess(lm, lm_kwargs, signature, inputs)
+            formatted = self.format(processed, demos, inputs)
+            request = self._render_request(lm, lm_kwargs, formatted)
+            response = self._call_lm(lm, request)
+            return self._call_postprocess(processed, signature, [response])
         except Exception as error:
             failure_code = (
                 error.code
@@ -430,7 +439,6 @@ class BoundedImageChatAdapter(ChatAdapter):
         require(not demos and active.context is not None, "image_privacy")
         active.signature(signature, inputs)
         system = self.format_system_message(signature)
-        messages = [LMMessage(role="system", parts=[LMTextPart(text=system)])]
         # Per-field scan binds slots before concatenating the ordinary ChatAdapter layout.
         content = self.format_user_message_content(signature, inputs, main_request=True)
         parts = []
@@ -446,20 +454,22 @@ class BoundedImageChatAdapter(ChatAdapter):
                         data=base64.b64encode(item.data).decode("ascii"),
                     )
                 )
-        messages.append(LMMessage(role="user", parts=parts))
-        return messages
+        return (system, (LMMessage(role="user", parts=tuple(parts)),))
 
-    def _render_request(self, lm, lm_kwargs, messages):
+    def _render_request(self, lm, lm_kwargs, formatted):
         require_privacy().check()
+        system, messages = formatted
         require(
-            not lm_kwargs and all(type(item) is LMMessage for item in messages),
+            not lm_kwargs
+            and type(system) is str
+            and all(type(item) is LMMessage for item in messages),
             "image_privacy",
         )
-        return LMRequest(model=lm.model, messages=messages)
+        return LMRequest(model=lm.model, system=system, messages=tuple(messages))
 
     def _call_lm(self, lm, request):
         require_privacy().check()
-        return lm(request=request)
+        return lm(request)
 
     def parse(self, signature, completion):
         from .image_source_profile import parse_image_completion

@@ -275,19 +275,18 @@ def _reconstruct_child_error(error: Mapping[str, Any]) -> Exception:
         return UnknownProviderError(message)
     if error_type == "PermissionError":
         return PermissionError(message)
-    if error_type == "LMTransportError":
-        from dspy import LMTransportError
+    if error_type in {"LMTransportError", "TransportError"}:
+        from dspy.lm15 import TransportError
 
-        return LMTransportError(
+        return TransportError(
             message,
             code=str(error.get("code") or "effect_indeterminate"),
-            model=str(error.get("model") or "unknown"),
             provider=str(error.get("provider") or "unknown"),
         )
-    if error_type == "LMUnsupportedFeatureError":
-        from dspy import LMUnsupportedFeatureError
+    if error_type in {"LMUnsupportedFeatureError", "UnsupportedFeatureError"}:
+        from dspy.lm15 import UnsupportedFeatureError
 
-        return LMUnsupportedFeatureError(message)
+        return UnsupportedFeatureError(message)
     return RuntimeError(message)
 
 

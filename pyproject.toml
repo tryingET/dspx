@@ -2,9 +2,9 @@
 members = ["packages/dspx-core", "apps/forge"]
 
 [tool.uv]
-# Immutable dependency-evidence cutoff for the exact DSPy 3.3.1 transaction.
-# DSPy 3.3.1 natively pins gepa[dspy]==0.1.4; the AK-4798 override is retired.
-exclude-newer = "2026-08-21T23:59:59Z"
+# Immutable dependency-evidence cutoff for the exact DSPy 3.5.0 + native lm15 transaction.
+# DSPy 3.5.0 natively pins gepa>=0.1.4,<0.2.0 and removes mandatory litellm / dspy-ai.
+exclude-newer = "2026-12-10T23:59:59Z"
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

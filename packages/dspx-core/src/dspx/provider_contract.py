@@ -232,24 +232,44 @@ class ImageClientBinding:
 
 
 def image_request_from_lm(request, session) -> ProviderRequest:
-    """Exact installed typed parts -> nominal immutable ports, source/plan-bound."""
-    from dspy.core.types import LMImagePart, LMMessage, LMRequest, LMTextPart
+    """Exact installed lm15 parts -> nominal immutable ports, source/plan-bound."""
+    from dspy.lm15 import (
+        ImagePart as LMImagePart,
+        Message as LMMessage,
+        Request as LMRequest,
+        TextPart as LMTextPart,
+    )
     from .image_admission import require, sha
     from .image_source_io import image_bytes
 
     require(
         type(request) is LMRequest
         and request.model == session.record["model"]
-        and not request.tools
-        and not request.metadata,
+        and not request.tools,
         "image_admission_invalid",
     )
-    config = request.config.model_dump(exclude_none=True)
-    cache = config.pop("cache", None)
-    extensions = config.pop("extensions", {})
-    require(extensions == {}, "image_admission_invalid")
+    cfg = request.config
+    non_default = (
+        cfg.max_tokens,
+        cfg.temperature,
+        cfg.top_p,
+        cfg.top_k,
+        cfg.response_format,
+        cfg.tool_choice,
+        cfg.reasoning,
+        cfg.cache,
+        cfg.seed,
+        cfg.frequency_penalty,
+        cfg.presence_penalty,
+        cfg.service_tier,
+        cfg.user_id,
+        cfg.store,
+        cfg.logprobs,
+        cfg.probabilities,
+        cfg.extensions,
+    )
     require(
-        not config and (cache is None or cache == {"enabled": False}),
+        all(value is None for value in non_default) and not cfg.stop,
         "image_admission_invalid",
     )
     tx = session._transaction
@@ -260,28 +280,30 @@ def image_request_from_lm(request, session) -> ProviderRequest:
     by_id = {item.occurrence_id: item for item in session.context.occurrences}
     cursor = 0
     messages = []
+    if request.system is not None:
+        require(type(request.system) is str, "image_admission_invalid")
+        messages.append(
+            ProviderPartsMessage(
+                role="system",
+                parts=(ProviderTextPart(request.system),),
+            )
+        )
     for message in request.messages:
         require(
             type(message) is LMMessage
-            and message.name is None
-            and not message.metadata
-            and message.role in {"system", "user", "assistant"}
-            and message.parts,
+            and message.role in {"user", "assistant", "developer"}
+            and bool(message.parts),
             "image_admission_invalid",
         )
         parts = []
         for part in message.parts:
             if type(part) is LMTextPart:
-                require(
-                    not part.metadata and type(part.text) is str,
-                    "image_admission_invalid",
-                )
+                require(type(part.text) is str, "image_admission_invalid")
                 parts.append(ProviderTextPart(part.text))
             else:
                 require(
                     type(part) is LMImagePart
                     and message.role == "user"
-                    and not part.metadata
                     and part.detail is None
                     and part.url is None
                     and part.path is None

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from dspy import LMTransportError
+from dspy.lm15 import TransportError as LMTransportError
 
 from dspx.services.gepa_proposal_policy import (
     GEPAProposalConfig,
@@ -156,7 +156,6 @@ def test_terminal_reflection_guard_escapes_upstream_exception_fallback() -> None
             raise LMTransportError(
                 "indeterminate",
                 code="effect_indeterminate",
-                model="stub/echo",
                 provider="StubProvider",
             )
 

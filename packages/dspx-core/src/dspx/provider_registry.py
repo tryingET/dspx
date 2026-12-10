@@ -32,6 +32,8 @@ _PROVIDER_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _REPLAY_FIXTURE_ENV: Final = "DSPX_REPLAY_FIXTURE_JSON"
 _INVALID_FIXTURE: Final = object()
 _STUB_MODEL: Final = "stub/echo"
+SOMA_DEFAULT_BASE_URL: Final = "http://127.0.0.1:1200/v1"
+SOMA_DEFAULT_MODEL: Final = "baseline-text"
 
 _STUB_CAPABILITIES: Final = ProviderCapabilities(
     code_exec=False,
@@ -89,6 +91,22 @@ def create(
             )
         )
     _raise_unsupported_or_unknown(normalized)
+
+
+def create_soma(
+    *,
+    model: str | None = None,
+    base_url: str | None = None,
+    timeout: float = 30.0,
+) -> DSPyTypedLMAdapter:
+    """Create the standard workstation Soma loopback OpenAI-compatible provider."""
+
+    return create(
+        "openai-compatible",
+        model=SOMA_DEFAULT_MODEL if model is None else model,
+        base_url=SOMA_DEFAULT_BASE_URL if base_url is None else base_url,
+        timeout=timeout,
+    )
 
 
 def create_configured(
