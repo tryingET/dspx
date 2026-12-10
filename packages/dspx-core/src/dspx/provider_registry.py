@@ -79,7 +79,7 @@ def create(
             raise ValueError(f"stub provider model must be {_STUB_MODEL!r}")
         if base_url is not None or timeout != 30.0:
             raise ValueError("stub provider does not accept HTTP configuration")
-        return DSPyTypedLMAdapter(StubProvider(model=_STUB_MODEL))
+        return DSPyTypedLMAdapter(StubProvider(model=_STUB_MODEL), cache=False)
     if normalized == "openai-compatible":
         if model is None or base_url is None:
             raise ValueError("openai-compatible requires explicit model and base_url")
@@ -88,7 +88,8 @@ def create(
                 base_url=base_url,
                 model=model,
                 timeout=timeout,
-            )
+            ),
+            cache=False,
         )
     _raise_unsupported_or_unknown(normalized)
 
@@ -182,7 +183,8 @@ def create_from_env(
         raise ValueError("stub provider does not accept HTTP configuration")
     fixture_text = _explicit_replay_fixture_text()
     return DSPyTypedLMAdapter(
-        StubProvider(model=_STUB_MODEL, explicit_response_text=fixture_text)
+        StubProvider(model=_STUB_MODEL, explicit_response_text=fixture_text),
+        cache=False,
     )
 
 

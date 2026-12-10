@@ -15,15 +15,16 @@ def test_gepa_014_is_natively_pinned_without_override() -> None:
     project = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
 
     assert "override-dependencies" not in project["tool"]["uv"]
-    assert version("dspy") == "3.3.1"
+    assert version("dspy") == "3.5.0"
     assert version("gepa") == "0.1.4"
 
     dspy_gepa_requirements = [
         requirement
         for requirement in requires("dspy") or ()
         if requirement.lower().startswith("gepa")
+        and 'extra == "dev"' not in requirement
     ]
-    assert dspy_gepa_requirements == ["gepa[dspy]==0.1.4"]
+    assert dspy_gepa_requirements == ['gepa<0.2.0,>=0.1.4; python_version < "3.15"']
 
 
 def test_gepa_014_usefulness_surface_is_available_but_not_implicitly_enabled() -> None:

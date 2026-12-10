@@ -405,12 +405,15 @@ def _provider_error_code(error: BaseException) -> str | None:
         'completed_failure',
         'effect_indeterminate',
     }
-    code = getattr(error, 'code', None)
-    if code in allowed:
-        return code
-    cause = getattr(error, '__cause__', None)
-    cause_code = getattr(cause, 'code', None) if cause is not None else None
-    return cause_code if cause_code in allowed else None
+    current: BaseException | None = error
+    for _ in range(4):
+        if current is None:
+            break
+        code = getattr(current, 'code', None)
+        if code in allowed:
+            return code
+        current = getattr(current, '__cause__', None) or getattr(current, '__context__', None)
+    return None
 
 
 def _active_mlflow_run_id() -> str | None:

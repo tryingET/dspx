@@ -966,9 +966,18 @@ def _receipt_provider_details(provider: Mapping[str, object]) -> dict[str, objec
 def _safe_lm_error_code(exc: Exception) -> str | None:
     from dspx.provider_contract import EffectDisposition
 
-    code = getattr(exc, "code", None)
     allowed = {item.value for item in EffectDisposition}
-    return code if isinstance(code, str) and code in allowed else None
+    current: BaseException | None = exc
+    for _ in range(4):
+        if current is None:
+            break
+        code = getattr(current, "code", None)
+        if isinstance(code, str) and code in allowed:
+            return code
+        current = getattr(current, "__cause__", None) or getattr(
+            current, "__context__", None
+        )
+    return None
 
 
 def _strip_json_fence(raw: str) -> str:
