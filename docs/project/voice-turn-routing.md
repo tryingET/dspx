@@ -31,8 +31,9 @@ part of the AK4793 artifact inventory. Its old endpoint and commands are retaine
 as evidence, **not** as current operating instructions. Edit this guide for
 routing changes; do not edit the historical README or refresh its expected hash.
 
-The six historical optimized candidates remain blocked for `program-run` under
-AK8370. Changing the endpoint does not fix those candidates. Do not execute
+The six historical optimized candidates remain permanently sealed and blocked for
+`program-run` (AK8370, completed 2026-12-10 after hardware voice-turn cut over to
+direct Soma under `soomfon-control` and `local-ai-control-plane` was archived).
+Changing the endpoint does not unblock those historical candidates. Do not execute
 them, widen trusted roots, load their optimizer payloads, or change their routing
-record to make a run pass. A successor needs its own tested binding and routing
-owner authorization.
+record to make a run pass.

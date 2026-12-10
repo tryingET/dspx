@@ -10,7 +10,13 @@ type: "reference"
 
 ## Disposition and boundary
 
-AK8370 remains **open (blocked on routing-owner decision and, for GEPA-optimized successors, an unimplemented pickle-free GEPA state contract)**.
+**Final disposition (2026-12-10): AK8370 completed / superseded by architectural cutover (AK evidence `25329`, `25373`).**
+
+- Hardware voice-turn no longer routes through LACP or DSPx: `softwareco/infra/workstation` replaced the 4-layer `LACP → DSPx → Soma` chain with direct Soma calls (`269901b5d`), OpenDeck has been quiesced and replaced by **`soomfon-control`** (`softwareco/owned/soomfon-control`, sole HID owner of `n3-8730DB780521`), and `local-ai-control-plane` (`LACP`) is archived read-only (`55b6d2b`, tag `archive/2026-12-lacp-final`).
+- DSPx now operates as an offline DSPy workbench on **DSPy 3.5.0 + native `lm15` + Soma** (`1e3bacb0`, `7b582a33`, `d6db5ef2`). Future pickle-free GEPA state/materializer work is tracked separately in **AK10193**.
+- The analysis below is retained as the historical readiness record explaining why the six 3.1.3 artifacts stay sealed and why pickle-backed GEPA remains compatibility-only.
+
+### Sealed historical baseline (unchanged)
 
 - All six historical DSPy 3.1.3 optimized candidates (`examples/voice_turn_brains/candidates/*/optimized/`) and the 469-entry AK4793 inventory (`examples/voice_turn_brains/README.md`, `manifest-index.json`, `ai-control-brains.json`) remain **sealed and unchanged**.
 - Current Soma endpoint settings (`http://127.0.0.1:1200/v1`, `baseline-text`) live separately in [`docs/project/voice-turn-routing.md`](voice-turn-routing.md) (AK10103, commit `bfcdeec9`).
