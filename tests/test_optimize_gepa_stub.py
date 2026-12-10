@@ -8,7 +8,7 @@ import csv
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import dspy
 import httpx
@@ -17,12 +17,14 @@ import pytest
 import dspx.openai_compatible_provider as openai_provider
 from dspx.dspy_typed_lm import DSPyTypedLMAdapter
 from dspx.openai_compatible_provider import OpenAICompatibleProvider
-from dspx.services.gepa_proposal_policy import GEPAProposalConfig
+from dspx.services.gepa_proposal_policy import GEPAProposalConfig, GEPAReceiptCallback
 import dspx.services.optimize_service as optimize_service
 from dspx.services.optimize_service import (
     GEPAResult,
+    _build_gepa_constructor_kwargs,
     _import_program_module,
     _resolve_optimizer_provider,
+    _run_gepa_optimize_in_process,
     run_gepa_optimize,
 )
 from dspx.stub_provider import StubProvider
@@ -103,19 +105,16 @@ def test_gepa_optimize_saves_loadable_program(
     monkeypatch.setenv("DSPX_PROVIDER", "stub")
     monkeypatch.setenv("DSPX_TRUSTED_PROGRAM_ROOTS", str(tmp_path))
 
-    from dspy.teleprompt.gepa.gepa import GEPA as RealGEPA
-
-    gepa_kwargs: dict[str, object] = {}
-
-    class RecordingGEPA:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            gepa_kwargs.update(kwargs)
-            self._delegate = RealGEPA(*args, **kwargs)
-
-        def compile(self, **kwargs: Any) -> object:
-            return self._delegate.compile(**kwargs)
-
-    monkeypatch.setattr("dspy.teleprompt.gepa.gepa.GEPA", RecordingGEPA)
+    gepa_kwargs = _build_gepa_constructor_kwargs(
+        auto=None,
+        max_full_evals=None,
+        max_metric_calls=max_metric_calls,
+        reflection_lm=DSPyTypedLMAdapter(StubProvider()),
+        seed=0,
+        num_threads=1,
+        proposal_config=proposal_config,
+        receipt_callback=GEPAReceiptCallback(),
+    )
 
     program = tmp_path / "prog.py"
     program.write_text(
@@ -288,13 +287,13 @@ def test_optimizer_restores_prior_global_lm_before_closing_owned_provider(
     try:
         if fails:
             with pytest.raises(RuntimeError, match="optimizer failed"):
-                run_gepa_optimize(
+                _run_gepa_optimize_in_process(
                     program_path=tmp_path / "program.py",
                     train_path=tmp_path / "train.json",
                     out_dir=tmp_path / "out",
                 )
         else:
-            result = run_gepa_optimize(
+            result = _run_gepa_optimize_in_process(
                 program_path=tmp_path / "program.py",
                 train_path=tmp_path / "train.json",
                 out_dir=tmp_path / "out",

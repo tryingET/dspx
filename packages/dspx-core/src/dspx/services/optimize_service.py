@@ -387,7 +387,33 @@ def _close_optimizer_provider(lm: object) -> None:
         lm.provider.close()
 
 
-def run_gepa_optimize(
+def _build_gepa_constructor_kwargs(
+    *,
+    auto: Optional[Literal["light", "medium", "heavy"]],
+    max_full_evals: Optional[int],
+    max_metric_calls: Optional[int],
+    reflection_lm: object,
+    seed: int,
+    num_threads: int,
+    proposal_config: GEPAProposalConfig,
+    receipt_callback: GEPAReceiptCallback,
+) -> dict[str, Any]:
+    advanced_kwargs = proposal_config.to_gepa_kwargs()
+    advanced_kwargs["callbacks"] = [receipt_callback]
+    return {
+        "auto": auto,
+        "max_full_evals": max_full_evals,
+        "max_metric_calls": max_metric_calls,
+        "reflection_lm": cast(Any, TerminalGEPAReflectionLM(reflection_lm)),
+        "seed": seed,
+        "num_threads": num_threads,
+        "track_stats": True,
+        "track_best_outputs": False,
+        "gepa_kwargs": advanced_kwargs,
+    }
+
+
+def _run_gepa_optimize_in_process(
     *,
     program_path: Path,
     train_path: Path,
@@ -407,7 +433,7 @@ def run_gepa_optimize(
     num_threads: int = 1,
     proposal_config: GEPAProposalConfig | None = None,
 ) -> GEPAResult:
-    """Run GEPA while deterministically closing owned HTTP providers."""
+    """Run GEPA in-process while deterministically closing owned HTTP providers."""
 
     import dspy
 
@@ -449,6 +475,83 @@ def run_gepa_optimize(
         finally:
             for lm in reversed(owned_lms):
                 _close_optimizer_provider(lm)
+
+
+def run_gepa_optimize(
+    *,
+    program_path: Path,
+    train_path: Path,
+    out_dir: Path,
+    input_keys: Optional[List[str]] = None,
+    output_keys: Optional[List[str]] = None,
+    val_path: Optional[Path] = None,
+    student_provider: Optional[str] = None,
+    reflection_provider: Optional[str] = None,
+    auto: Optional[Literal["light", "medium", "heavy"]] = "light",
+    max_metric_calls: Optional[int] = None,
+    max_full_evals: Optional[int] = None,
+    metric: str = "exact",
+    output_weights: Optional[Dict[str, float]] = None,
+    seed: int = 0,
+    nrows: Optional[int] = None,
+    num_threads: int = 1,
+    proposal_config: GEPAProposalConfig | None = None,
+) -> GEPAResult:
+    """Run GEPA in an isolated child process so progress monitors stay process-owned."""
+
+    from dspx.services.optimize_gepa_child import (
+        build_gepa_child_request,
+        run_gepa_optimize_child,
+    )
+
+    validate_num_threads(num_threads)
+    effective_proposal_config = proposal_config or GEPAProposalConfig()
+    validate_gepa_budget(
+        effective_proposal_config,
+        auto=auto,
+        max_metric_calls=max_metric_calls,
+        max_full_evals=max_full_evals,
+    )
+    _require_trusted_program_path(Path(program_path))
+
+    payload = build_gepa_child_request(
+        program_path=Path(program_path),
+        train_path=Path(train_path),
+        out_dir=Path(out_dir),
+        input_keys=input_keys,
+        output_keys=output_keys,
+        val_path=Path(val_path) if val_path is not None else None,
+        student_provider=student_provider,
+        reflection_provider=reflection_provider,
+        auto=auto,
+        max_metric_calls=max_metric_calls,
+        max_full_evals=max_full_evals,
+        metric=metric,
+        output_weights=output_weights,
+        seed=seed,
+        nrows=nrows,
+        num_threads=num_threads,
+        proposal_config=effective_proposal_config,
+    )
+    raw = run_gepa_optimize_child(payload)
+    return GEPAResult(
+        out_dir=Path(str(raw["out_dir"])),
+        input_keys=[str(k) for k in raw["input_keys"]],
+        output_keys=[str(k) for k in raw["output_keys"]],
+        chosen_output_keys=[str(k) for k in raw["chosen_output_keys"]],
+        metric=str(raw["metric"]),
+        output_weights={str(k): float(v) for k, v in raw["output_weights"].items()},
+        student_provider=str(raw["student_provider"]),
+        reflection_provider=str(raw["reflection_provider"]),
+        proposal_config=(
+            dict(raw["proposal_config"])
+            if isinstance(raw.get("proposal_config"), dict)
+            else None
+        ),
+        run_stats=(
+            dict(raw["run_stats"]) if isinstance(raw.get("run_stats"), dict) else None
+        ),
+    )
 
 
 def _run_gepa_optimize_impl(
@@ -547,9 +650,16 @@ def _run_gepa_optimize_impl(
 
     normalize_output = _normalize_output_from_program(mod)
     receipt_callback = GEPAReceiptCallback()
-    guarded_reflection_lm = TerminalGEPAReflectionLM(reflection_lm)
-    advanced_kwargs = proposal_config.to_gepa_kwargs()
-    advanced_kwargs["callbacks"] = [receipt_callback]
+    gepa_constructor_kwargs = _build_gepa_constructor_kwargs(
+        auto=auto,
+        max_full_evals=max_full_evals,
+        max_metric_calls=max_metric_calls,
+        reflection_lm=reflection_lm,
+        seed=seed,
+        num_threads=num_threads,
+        proposal_config=proposal_config,
+        receipt_callback=receipt_callback,
+    )
 
     gepa: Any = GEPA(
         _default_gepa_metric(
@@ -558,15 +668,7 @@ def _run_gepa_optimize_impl(
             output_weights=weights,
             normalize_output=normalize_output,
         ),
-        auto=auto,
-        max_full_evals=max_full_evals,
-        max_metric_calls=max_metric_calls,
-        reflection_lm=cast(Any, guarded_reflection_lm),
-        seed=seed,
-        num_threads=num_threads,
-        track_stats=True,
-        track_best_outputs=False,
-        gepa_kwargs=advanced_kwargs,
+        **gepa_constructor_kwargs,
     )
 
     compiled: Any = compile_with_terminal_reflection_effects(
