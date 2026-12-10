@@ -175,6 +175,16 @@ class DSPyTypedLMAdapter(BaseLM):
             )
         raise normalized_error from None
 
+    async def acall(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject unsupported async before dispatch; never thread-wrap sync effects."""
+
+        del args, kwargs
+        raise LMUnsupportedFeatureError(
+            "DSPx provider does not support native asynchronous invocation",
+            feature="async",
+            provider=type(self.provider).__name__,
+        )
+
     async def aforward(self, request: LMRequest) -> LMResponse:
         """Reject unsupported async before dispatch; never thread-wrap sync effects."""
 

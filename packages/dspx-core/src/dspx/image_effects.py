@@ -340,6 +340,11 @@ def invoke_image_lm(
     )
     with lm._operation_lock, session.transaction("dspy_lm") as tx:
         try:
+            from .provider_contract import image_request_from_lm
+
+            # Validate the raw lm15 Request BEFORE BaseLM.__call__ / snapshot_request
+            # can dereference ImagePart.path or normalize untrusted fields.
+            image_request_from_lm(request, session)
             result = BaseLM.__call__(lm, request)
             active.check()
             if type(result) is not LMResponse or not tx.result_completed:
@@ -352,10 +357,14 @@ def invoke_image_lm(
             tx.finish("completed_success")
             return result
         except BaseException as error:
-            failure_code = (
-                error.code
+            cause = getattr(error, "__cause__", None)
+            contract_err = (
+                error
                 if type(error) is ImageContractError
-                else "image_finalization"
+                else (cause if type(cause) is ImageContractError else None)
+            )
+            failure_code = (
+                contract_err.code if contract_err is not None else "image_finalization"
             )
             if session.poisoned:
                 lm._latch_indeterminate()

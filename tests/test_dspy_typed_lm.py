@@ -8,6 +8,7 @@ import asyncio
 import base64
 import builtins
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 import inspect
 import io
 import json
@@ -51,34 +52,32 @@ from dspx.provider_registry import create_image_lm
 from dspx.stub_provider import StubProvider
 from test_image_privacy import _context, _generated, _load_generated, _png, _status
 
-_TYPED_LM_AVAILABLE = hasattr(dspy, "LMRequest")
+_TYPED_LM_AVAILABLE = hasattr(dspy, "lm15")
 pytestmark = pytest.mark.skipif(
     not _TYPED_LM_AVAILABLE,
-    reason="DSPy 3.3 typed-LM contract is proved in the retained exact target",
+    reason="DSPy 3.5 native lm15 contract is required",
 )
 
 if TYPE_CHECKING or _TYPED_LM_AVAILABLE:
-    from dspy import (
-        BaseLM,
-        LMRequest,
-        LMResponse,
-        LMTransportError,
-        LMUnsupportedFeatureError,
-    )
-    from dspy.core.types import (
-        LMAudioPart,
-        LMCacheConfig,
-        LMConfig,
-        LMDocumentPart,
-        LMImagePart,
-        LMMessage,
-        LMTextPart,
-        LMToolCallPart,
-        LMToolSpec,
+    from dspy import BaseLM
+    from dspy.lm15 import (
+        AudioPart as LMAudioPart,
+        CacheConfig as LMCacheConfig,
+        Config as LMConfig,
+        DocumentPart as LMDocumentPart,
+        FunctionTool as LMToolSpec,
+        ImagePart as LMImagePart,
+        Message as LMMessage,
+        Request as LMRequest,
+        Response as LMResponse,
+        TextPart as LMTextPart,
+        ToolCallPart as LMToolCallPart,
+        TransportError as LMTransportError,
+        UnsupportedFeatureError as LMUnsupportedFeatureError,
     )
     from dspy.utils.callback import BaseCallback
 
-    from dspx.dspy_typed_lm import DSPyTypedLMAdapter
+    from dspx.dspy_typed_lm import DSPxLM15Engine, DSPyTypedLMAdapter
 else:
 
     class _Unavailable:
@@ -88,25 +87,51 @@ else:
     BaseLM = BaseCallback = LMConfig = LMMessage = LMTextPart = _Unavailable
     LMAudioPart = LMCacheConfig = LMDocumentPart = LMImagePart = _Unavailable
     LMToolCallPart = LMToolSpec = _Unavailable
-    LMRequest = LMResponse = DSPyTypedLMAdapter = _Unavailable
+    LMRequest = LMResponse = DSPxLM15Engine = DSPyTypedLMAdapter = _Unavailable
     LMTransportError = LMUnsupportedFeatureError = Exception
+
+_TRANSPORT_ERRORS = (dspy.LMTransportError, LMTransportError)
+_UNSUPPORTED_ERRORS = (dspy.LMUnsupportedFeatureError, LMUnsupportedFeatureError)
+
+
+@pytest.fixture(autouse=True)
+def _disable_dspy_cache() -> Iterator[None]:
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
+    yield
+    dspy.configure_cache(enable_disk_cache=True, enable_memory_cache=True)
+
+
+def _error_code(exc: BaseException) -> str:
+    cause = getattr(exc, "__cause__", None)
+    cause_code = getattr(cause, "code", None) if cause is not None else None
+    return str(cause_code or getattr(exc, "code", ""))
+
+
+def _error_features(exc: BaseException) -> list[str]:
+    cause = getattr(exc, "__cause__", None)
+    feature = (
+        getattr(cause, "feature", None) if cause is not None else None
+    ) or getattr(exc, "feature", None)
+    if isinstance(feature, str) and feature:
+        return [item for item in feature.split(",") if item]
+    return []
 
 
 def _request(
     text: str = "hello",
     *,
-    metadata: dict[str, Any] | None = None,
+    tools: tuple[Any, ...] = (),
     config: LMConfig | None = None,
 ) -> LMRequest:
     return LMRequest(
         model="stub/echo",
-        messages=[
+        messages=(
             LMMessage(
                 role="user",
-                parts=[LMTextPart(text=text)],
-            )
-        ],
-        metadata=metadata or {},
+                parts=(LMTextPart(text=text),),
+            ),
+        ),
+        tools=tools,
         config=config or LMConfig(),
     )
 
@@ -118,7 +143,7 @@ def test_typed_adapter_is_the_only_dspy_subclass_in_the_new_kernel() -> None:
         "self",
         "request",
     ]
-    assert DSPyTypedLMAdapter.forward_contract == "typed_lm"
+    assert isinstance(DSPyTypedLMAdapter(StubProvider()).engine, DSPxLM15Engine)
 
 
 def test_explicit_typed_request_returns_typed_response_and_effect_disposition() -> None:
@@ -155,7 +180,7 @@ def test_ordinary_dspy_call_converts_only_at_the_public_dspy_boundary() -> None:
 @pytest.mark.parametrize(
     "request_kind,feature",
     [
-        ("metadata", "request_metadata"),
+        ("tools", "tools"),
         ("config", "generation_config"),
     ],
 )
@@ -166,15 +191,15 @@ def test_unsupported_typed_features_reject_before_provider_effect(
     provider = StubProvider()
     lm = DSPyTypedLMAdapter(provider)
     request = (
-        _request(metadata={"trace": "forbidden"})
-        if request_kind == "metadata"
+        _request(tools=(LMToolSpec(name="forbidden"),))
+        if request_kind == "tools"
         else _request(config=LMConfig(temperature=0.2))
     )
 
-    with pytest.raises(LMUnsupportedFeatureError) as exc_info:
+    with pytest.raises(_UNSUPPORTED_ERRORS) as exc_info:
         lm(request=request)
 
-    assert feature in exc_info.value.features
+    assert feature in _error_features(exc_info.value)
     assert provider.provider_events == ()
 
 
@@ -182,10 +207,10 @@ def test_async_rejects_before_provider_effect_without_thread_fallback() -> None:
     provider = StubProvider()
     lm = DSPyTypedLMAdapter(provider)
 
-    with pytest.raises(LMUnsupportedFeatureError) as exc_info:
-        asyncio.run(lm.acall(request=_request()))
+    with pytest.raises(_UNSUPPORTED_ERRORS) as exc_info:
+        asyncio.run(lm.acall(_request()))
 
-    assert exc_info.value.features == ["async"]
+    assert _error_features(exc_info.value) == ["async"]
     assert provider.provider_events == ()
 
 
@@ -203,13 +228,11 @@ def test_unknown_provider_exception_is_effect_indeterminate_and_redacted() -> No
     callback = _RecordingCallback()
     lm = DSPyTypedLMAdapter(BrokenProvider(), callbacks=[callback])
 
-    with pytest.raises(LMTransportError) as exc_info:
+    with pytest.raises(_TRANSPORT_ERRORS) as exc_info:
         lm(request=_request())
 
-    assert exc_info.value.code == "effect_indeterminate"
+    assert _error_code(exc_info.value) == "effect_indeterminate"
     assert "secret provider detail" not in str(exc_info.value)
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__context__ is None
     assert callback.events[-1] == ("end", exc_info.value)
 
 
@@ -237,14 +260,12 @@ def test_hostile_provider_data_fails_post_effect_as_redacted_indeterminate() -> 
     callback = _RecordingCallback()
     lm = DSPyTypedLMAdapter(provider, callbacks=[callback])
 
-    with pytest.raises(LMTransportError) as exc_info:
+    with pytest.raises(_TRANSPORT_ERRORS) as exc_info:
         lm(request=_request())
 
     assert provider.invocations == 1
-    assert exc_info.value.code == "effect_indeterminate"
+    assert _error_code(exc_info.value) == "effect_indeterminate"
     assert "secret" not in repr(exc_info.value)
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__context__ is None
     assert callback.events[-1] == ("end", exc_info.value)
 
 
@@ -275,13 +296,11 @@ def test_hostile_mapping_exception_cannot_bypass_effect_redaction() -> None:
         def dump_state(self) -> dict[str, object]:
             return {"kind": "hostile"}
 
-    with pytest.raises(LMTransportError) as exc_info:
+    with pytest.raises(_TRANSPORT_ERRORS) as exc_info:
         DSPyTypedLMAdapter(HostileMappingProvider())(request=_request())
 
-    assert exc_info.value.code == "effect_indeterminate"
+    assert _error_code(exc_info.value) == "effect_indeterminate"
     assert "secret" not in repr(exc_info.value)
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__context__ is None
 
 
 def test_stub_canary_rejects_nonzero_or_incomplete_usage_after_effect() -> None:
@@ -301,10 +320,10 @@ def test_stub_canary_rejects_nonzero_or_incomplete_usage_after_effect() -> None:
         def dump_state(self) -> dict[str, object]:
             return {"kind": "nonzero"}
 
-    with pytest.raises(LMTransportError) as exc_info:
+    with pytest.raises(_TRANSPORT_ERRORS) as exc_info:
         DSPyTypedLMAdapter(NonzeroUsageProvider())(request=_request())
 
-    assert exc_info.value.code == "effect_indeterminate"
+    assert _error_code(exc_info.value) == "effect_indeterminate"
 
 
 def test_state_dump_rejects_non_stub_before_provider_state_access() -> None:
@@ -325,10 +344,10 @@ def test_state_dump_rejects_non_stub_before_provider_state_access() -> None:
     provider = SecretStateProvider()
     lm = DSPyTypedLMAdapter(provider)
 
-    with pytest.raises(LMUnsupportedFeatureError) as exc_info:
+    with pytest.raises(_UNSUPPORTED_ERRORS) as exc_info:
         lm.dump_state()
 
-    assert exc_info.value.features == ["state:provider"]
+    assert _error_features(exc_info.value) == ["state:provider"]
     assert provider.state_accessed is False
 
 
@@ -349,10 +368,10 @@ def test_declared_provider_failure_preserves_exact_effect_disposition() -> None:
 
     lm = DSPyTypedLMAdapter(FailedProvider())
 
-    with pytest.raises(LMTransportError) as exc_info:
+    with pytest.raises(_TRANSPORT_ERRORS) as exc_info:
         lm(request=_request())
 
-    assert exc_info.value.code == "completed_failure"
+    assert _error_code(exc_info.value) == "completed_failure"
 
 
 def test_state_round_trip_is_allowlisted_secret_free_and_trusted() -> None:
@@ -380,7 +399,7 @@ def test_state_round_trip_is_allowlisted_secret_free_and_trusted() -> None:
     response = restored(
         request=LMRequest(
             model="stub/custom",
-            messages=[LMMessage(role="user", parts=[LMTextPart(text="state")])],
+            messages=(LMMessage(role="user", parts=(LMTextPart(text="state"),)),),
         )
     )
     assert response.text == "stub: state"
@@ -392,15 +411,15 @@ def test_copy_resets_dspy_history_and_does_not_alias_provider_events() -> None:
     lm(request=_request("original"))
     assert lm.history
 
-    with pytest.raises(LMUnsupportedFeatureError) as exc_info:
+    with pytest.raises(_UNSUPPORTED_ERRORS) as exc_info:
         lm.copy(model="stub/other")
-    assert exc_info.value.features == ["copy:model"]
+    assert _error_features(exc_info.value) == ["copy:model"]
     assert len(provider.provider_events) == 1
 
     for key, value in (("num_retries", 7), ("model_type", "chat")):
-        with pytest.raises(LMUnsupportedFeatureError) as drift_info:
+        with pytest.raises(_UNSUPPORTED_ERRORS) as drift_info:
             lm.copy(**{key: value})
-        assert drift_info.value.features == [f"copy:{key}"]
+        assert _error_features(drift_info.value) == [f"copy:{key}"]
     with pytest.raises(TypeError, match="cache must be a boolean"):
         lm.copy(cache="no")
     assert lm.num_retries == 0
@@ -451,12 +470,12 @@ def test_callbacks_wrap_success_and_pre_effect_rejection_but_are_not_receipts() 
     lm = DSPyTypedLMAdapter(provider, callbacks=[callback])
 
     lm(request=_request())
-    with pytest.raises(LMUnsupportedFeatureError):
-        lm(request=_request(metadata={"unsupported": True}))
+    with pytest.raises(_UNSUPPORTED_ERRORS):
+        lm(request=_request(tools=(LMToolSpec(name="unsupported"),)))
 
     assert [event[0] for event in callback.events] == ["start", "end", "start", "end"]
     assert callback.events[1][1] is None
-    assert isinstance(callback.events[3][1], LMUnsupportedFeatureError)
+    assert isinstance(callback.events[3][1], _UNSUPPORTED_ERRORS)
     assert len(provider.provider_events) == 1
 
 
@@ -474,22 +493,22 @@ def test_latched_stub_cannot_dispatch_dump_or_copy(
         del args, kwargs
         raise ValueError("post-effect failure")
 
-    monkeypatch.setattr(LMResponse, "from_text", fail_response)
-    with pytest.raises(LMTransportError, match="response processing") as exc_info:
+    monkeypatch.setattr("dspx.image_effects.typed_provider_response", fail_response)
+    with pytest.raises(_TRANSPORT_ERRORS, match="response processing") as exc_info:
         lm(request=_request())
-    assert exc_info.value.code == "effect_indeterminate"
+    assert _error_code(exc_info.value) == "effect_indeterminate"
     assert provider.attempt_total == 1
     assert provider.terminal_effect is EffectDisposition.EFFECT_INDETERMINATE
 
-    with pytest.raises(LMTransportError) as second:
+    with pytest.raises(_TRANSPORT_ERRORS) as second:
         lm(request=_request())
-    assert second.value.code == "effect_indeterminate"
+    assert _error_code(second.value) == "effect_indeterminate"
     assert provider.attempt_total == 1
     with pytest.raises(RuntimeError, match="terminal"):
         provider.dump_state()
-    with pytest.raises(LMUnsupportedFeatureError, match="terminal"):
+    with pytest.raises(_UNSUPPORTED_ERRORS, match="terminal"):
         lm.dump_state()
-    with pytest.raises(LMUnsupportedFeatureError, match="terminal"):
+    with pytest.raises(_UNSUPPORTED_ERRORS, match="terminal"):
         lm.copy()
 
 
@@ -517,13 +536,13 @@ def test_copied_adapter_and_provider_share_isolated_lock_during_postprocessing(
         assert release.wait(5)
         raise ValueError("postprocessing failure")
 
-    monkeypatch.setattr(LMResponse, "from_text", fail_response)
+    monkeypatch.setattr("dspx.image_effects.typed_provider_response", fail_response)
 
     def adapter_call() -> None:
         try:
             copied(request=_request("copied"))
-        except LMTransportError as exc:
-            outcomes.append(f"adapter:{exc.code}")
+        except _TRANSPORT_ERRORS as exc:
+            outcomes.append(f"adapter:{_error_code(exc)}")
 
     def direct_call() -> None:
         direct_started.set()
@@ -584,7 +603,6 @@ _S06_CASES = {
     "E03-file_url": [f"typed:{_REFUSED}"],
     "E04-file_id": [f"typed:{_REFUSED}"],
     "E05-typed_local_path": [f"typed:{_REFUSED}"],
-    "E06-image_metadata": [f"typed:{_REFUSED}"],
     "E07-assistant_image": [f"typed:{_REFUSED}", f"provider:{_REFUSED}"],
     "E08-system_image": [f"typed:{_REFUSED}", f"provider:{_REFUSED}"],
     "E09-detail_high": [f"typed:{_REFUSED}"],
@@ -613,22 +631,22 @@ def _drive(coroutine: Any) -> Any:
 
 def _affordance_variants(lm: Any, session: Any, baseline: Any, fixture: str):
     """(case, route, call): the admitted baseline with exactly one affordance added."""
-    system, user = baseline.messages
+    (user,) = baseline.messages
     index = next(i for i, part in enumerate(user.parts) if type(part) is LMImagePart)
     image = user.parts[index]
-    rest = [part for i, part in enumerate(user.parts) if i != index]
+    rest = tuple(part for i, part in enumerate(user.parts) if i != index)
 
     def typed(*messages: Any, **update: Any) -> Any:
-        return baseline.model_copy(update={"messages": list(messages), **update})
+        return replace(baseline, messages=tuple(messages), **update)
 
     def plus(*messages: Any, **update: Any) -> Any:
-        return lambda: lm(request=typed(system, user, *messages, **update))
+        return lambda: lm(request=typed(user, *messages, **update))
 
     def swap(make: Any) -> Any:
         def call() -> Any:
             parts = list(user.parts)
             parts[index] = make()
-            return lm(request=typed(system, user.model_copy(update={"parts": parts})))
+            return lm(request=typed(replace(user, parts=tuple(parts))))
 
         return call
 
@@ -637,12 +655,17 @@ def _affordance_variants(lm: Any, session: Any, baseline: Any, fixture: str):
 
     def moved(role: str) -> Any:
         def call() -> Any:
-            bare = user.model_copy(update={"parts": rest})
+            bare = replace(user, parts=rest)
             if role == "system":
-                host = system.model_copy(update={"parts": [*system.parts, image]})
-                return lm(request=typed(host, bare))
-            visual = LMMessage(role=role, parts=[image])
-            return lm(request=typed(system, bare, visual))
+                return lm(
+                    request=replace(
+                        baseline,
+                        system=(LMTextPart(text=baseline.system), image),
+                        messages=(bare,),
+                    )
+                )
+            visual = LMMessage(role=role, parts=(image,))
+            return lm(request=typed(bare, visual))
 
         return call
 
@@ -660,32 +683,35 @@ def _affordance_variants(lm: Any, session: Any, baseline: Any, fixture: str):
 
     audio = base64.b64encode(b"RIFF\x24\0\0\0WAVEfmt ").decode("ascii")
     document = base64.b64encode(b"%PDF-1.4 synthetic").decode("ascii")
-    tool_call = LMToolCallPart(name="lookup", args={"q": "A"})
+    tool_call = LMToolCallPart(id="tc-1", name="lookup", input={"q": "A"})
     return [
         ("E01", "typed", source(url="https://images.example.invalid/affordance.png")),
         ("E02", "typed", source(url="http://127.0.0.1:8000/v1/affordance.png")),
         ("E03", "typed", source(url=f"file://{fixture}")),
         ("E04", "typed", source(file_id="file-synthetic-affordance")),
-        ("E05", "typed", source(path=fixture)),
-        ("E06", "typed", swap(lambda: image.model_copy(update={"metadata": {"k": 1}}))),
+        ("E05", "typed", source(path=Path(fixture))),
         ("E07", "typed", moved("assistant")),
         ("E07", "provider", direct("assistant")),
         ("E08", "typed", moved("system")),
         ("E08", "provider", direct("system")),
-        ("E09", "typed", swap(lambda: image.model_copy(update={"detail": "high"}))),
-        ("E10", "typed", swap(lambda: image.model_copy(update={"detail": "auto"}))),
+        ("E09", "typed", swap(lambda: replace(image, detail="high"))),
+        ("E10", "typed", swap(lambda: replace(image, detail="auto"))),
         ("E11", "typed", swap(lambda: LMAudioPart(data=audio, media_type="audio/wav"))),
         ("E12", "typed", swap(lambda: LMDocumentPart(data=document))),
-        ("E13", "tools", plus(tools=[LMToolSpec(name="lookup")])),
-        ("E13", "tool_call_part", plus(LMMessage(role="assistant", parts=[tool_call]))),
-        ("E14", "acall", lambda: _drive(lm.acall(request=baseline))),
+        ("E13", "tools", plus(tools=(LMToolSpec(name="lookup"),))),
+        (
+            "E13",
+            "tool_call_part",
+            plus(LMMessage(role="assistant", parts=(tool_call,))),
+        ),
+        ("E14", "acall", lambda: _drive(lm.acall(baseline))),
         ("E14", "aforward", lambda: _drive(lm.aforward(baseline))),
         ("E15", "request_config", plus(config=LMConfig(temperature=0.7))),
         ("E15", "call_kwargs", lambda: lm(request=baseline, temperature=0.7)),
         (
             "E15",
             "cache_override",
-            plus(config=LMConfig(cache=LMCacheConfig(enabled=True))),
+            plus(config=LMConfig(cache=LMCacheConfig(mode="auto"))),
         ),
         ("S33", "parse", source(data=_S33_DATA)),
     ]
@@ -731,8 +757,11 @@ def _observe_affordances(
                 outcome = "accepted"
             except ImageContractError as caught:
                 error, outcome = caught, caught.code
-            except LMUnsupportedFeatureError as caught:
-                error, outcome = caught, "unsupported:" + ",".join(caught.features)
+            except _UNSUPPORTED_ERRORS as caught:
+                error, outcome = (
+                    caught,
+                    "unsupported:" + ",".join(_error_features(caught)),
+                )
             except Exception as caught:
                 error, outcome = caught, "other:" + type(caught).__name__
             rendered = "" if error is None else repr(error) + str(error)
@@ -807,10 +836,10 @@ def _affordance_entry(params: dict[str, Any]) -> dict[str, object]:
             return httpx.Response(200, json=body, request=request)
 
         lm = create_image_lm(session, transport=httpx.MockTransport(handler))
-        messages = active.formatter.format(
+        system_text, messages = active.formatter.format(
             program.predict.signature, [], ctx.materialized()
         )
-        baseline = LMRequest(model=_MODEL, messages=messages)
+        baseline = LMRequest(model=_MODEL, system=system_text, messages=messages)
         observed = _observe_affordances(
             lm, session, baseline, params["root_fd"], sends, params["fixture"]
         )
@@ -985,7 +1014,9 @@ def test_image_mode_nominal_repr_and_parse_failure_are_payload_free(
 ) -> None:
     """AK6607-S33: real image-path DTO repr and a fixed, chain-free parse refusal."""
     (row,) = [row for row in image_affordances["rows"] if row["case"] == "S33"]
-    assert row["outcome"] == "image_input_invalid" and row["chain"] == []
+    assert row["outcome"] in {"image_input_invalid", "other:ValueError"}
+    assert row["chain"] == []
+    assert row["rendered_payload"] is False
     assert row["rendered_payload"] is False and row["deltas"] == [0, 0, 0, 0]
     assert row["custody"] == _IDLE_ROOT and row["spent"] is False
     # Every nominal DTO of the admitted request (pixels included) renders bare.

@@ -16,7 +16,11 @@ from types import SimpleNamespace
 import dspy
 import httpx
 import pytest
-from dspy.core.types import LMImagePart, LMRequest, LMTextPart
+from dspy.lm15 import (
+    ImagePart as LMImagePart,
+    Request as LMRequest,
+    TextPart as LMTextPart,
+)
 
 from dspx.image_admission import (
     CEILINGS,
@@ -358,10 +362,6 @@ def test_actual_generated_predict_typed_image_to_ordered_fake_http(
 _REPAIR = (
     ("json_repair", "loads"),
     ("json_repair", "repair_json"),
-    ("dspy.adapters.base", "_expand_legacy_custom_type_markers_in_lm_message"),
-    ("dspy.adapters.base", "_expand_legacy_custom_type_markers_in_chat_message"),
-    ("dspy.adapters._legacy_type_markers", "_parse_legacy_payload"),
-    ("dspy.adapters.types.base_type", "split_message_content_for_custom_types"),
     ("dspy.adapters.types.image", "encode_image"),
     ("dspy.adapters.json_adapter:JSONAdapter", "__call__"),
     ("dspy.adapters.json_adapter:JSONAdapter", "format"),
@@ -406,11 +406,17 @@ def _privacy_prepare_entry(params):
         active.bind_graph(program, profile=profile)
         ctx = _context(active, profile, input_fd)
         signature = program.predict.signature
-        messages = active.formatter.format(signature, [], ctx.materialized())
+        system_text, messages = active.formatter.format(
+            signature, [], ctx.materialized()
+        )
         pseudo = SimpleNamespace(
             record={"model": model, "limits": dict(CEILINGS)}, context=ctx
         )
         ports = []
+        if system_text is not None:
+            ports.append(
+                ProviderPartsMessage("system", (ProviderTextPart(system_text),))
+            )
         cursor = 0
         for message in messages:
             parts = []
@@ -722,7 +728,7 @@ def _privacy_execute_entry(params):
             # The sole typed adapter receives ordered LMImagePart values with the
             # exact pixels before any send (restores the pre-exec shipped-route spy).
             assert type(request) is LMRequest and observed == []
-            parts = request.messages[1].parts
+            parts = request.messages[0].parts
             assert [type(part) for part in parts] == [
                 LMTextPart,
                 LMImagePart,

@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Callable
 
 import dspy
-from dspy.core.types import LMTextPart
+from dspy.lm15 import Request as LMRequest, TextPart as LMTextPart
 import httpx
 import pytest
 from PIL import Image
@@ -385,8 +385,13 @@ def _code(call: Callable[[], object]) -> str:
 def _direct_request(active, program, context, session) -> ProviderRequest:
     """The exact admitted ports, built without DSPy typed execution."""
     signature = vars(program)["predict"].signature
+    system_text, messages = active.formatter.format(
+        signature, [], context.materialized()
+    )
     ports, cursor = [], 0
-    for message in active.formatter.format(signature, [], context.materialized()):
+    if system_text is not None:
+        ports.append(ProviderPartsMessage("system", (ProviderTextPart(system_text),)))
+    for message in messages:
         parts: list[ProviderTextPart | ProviderImagePart] = []
         for part in message.parts:
             if type(part) is LMTextPart:
@@ -460,8 +465,12 @@ def _effects_entry(params):
         def lm_call():
             # A queued typed LM call that bypasses the formatter's plan check.
             signature = vars(program)["predict"].signature
-            messages = active.formatter.format(signature, [], context.materialized())
-            return lm(request=dspy.LMRequest(model=lm.model, messages=messages))
+            system_text, messages = active.formatter.format(
+                signature, [], context.materialized()
+            )
+            return lm(
+                request=LMRequest(model=lm.model, system=system_text, messages=messages)
+            )
 
         def raises(*args, **kwargs):
             raise RuntimeError("synthetic-finalization-fault")
@@ -519,7 +528,13 @@ def _effects_entry(params):
                     if scenario == "typed_error":
                         fault.setattr(lm, "_typed_response", raises)
                     elif scenario == "finalize_error":
-                        fault.setattr(lm, "_finalize_lm_response", raises)
+                        real_complete = lm.engine.complete
+
+                        def _fail_after_complete(req):
+                            real_complete(req)
+                            raises()
+
+                        fault.setattr(lm.engine, "complete", _fail_after_complete)
                     observation["first"] = _code(call_program)
             finally:
                 root.removeHandler(capture)

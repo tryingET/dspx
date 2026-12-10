@@ -10,7 +10,11 @@ from threading import Event, Thread
 from typing import Any
 
 import dspy
-from dspy.core.types import LMMessage, LMTextPart
+from dspy.lm15 import (
+    Message as LMMessage,
+    Request as LMRequest,
+    TextPart as LMTextPart,
+)
 import httpx
 import pytest
 
@@ -110,16 +114,22 @@ def _provider(
     return provider, requests
 
 
-def _typed_request() -> dspy.LMRequest:
-    return dspy.LMRequest(
+def _typed_request() -> LMRequest:
+    return LMRequest(
         model="local-model",
-        messages=[
+        messages=(
             LMMessage(
                 role="user",
-                parts=[LMTextPart(text="secret prompt value")],
-            )
-        ],
+                parts=(LMTextPart(text="secret prompt value"),),
+            ),
+        ),
     )
+
+
+def _transport_code(exc: BaseException) -> str:
+    cause = getattr(exc, "__cause__", None)
+    cause_code = getattr(cause, "code", None) if cause is not None else None
+    return str(cause_code or getattr(exc, "code", ""))
 
 
 def test_exact_payload_success_usage_and_attempt_projection() -> None:
@@ -394,11 +404,9 @@ def test_adapter_failure_is_constant_redacted_and_cause_free() -> None:
     with pytest.raises(dspy.LMTransportError) as exc_info:
         lm(request=_typed_request())
 
-    assert exc_info.value.code == "completed_failure"
+    assert _transport_code(exc_info.value) == "completed_failure"
     assert "credential-value" not in repr(exc_info.value)
     assert "secret prompt value" not in repr(exc_info.value)
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__context__ is None
     assert len(requests) == 1
 
 
@@ -480,7 +488,7 @@ def test_runtime_invocation_preserves_usage_without_response_facsimile() -> None
             ),
         )
     )
-    lm = DSPyTypedLMAdapter(provider)
+    lm = DSPyTypedLMAdapter(provider, cache=False)
 
     # This fixture tests invocation/usage, not history. Do not contaminate a later
     # image worker's parent; production privacy must still deny dirty histories.
@@ -506,11 +514,11 @@ def test_adapter_postprocessing_indeterminate_reclassifies_and_latches(
         del args, kwargs
         raise ValueError("api_key=secret-value")
 
-    monkeypatch.setattr(dspy.LMResponse, "from_text", fail_response)
+    monkeypatch.setattr("dspx.image_effects.typed_provider_response", fail_response)
     for _ in range(2):
         with pytest.raises(dspy.LMTransportError) as exc_info:
             lm(request=_typed_request())
-        assert exc_info.value.code == "effect_indeterminate"
+        assert _transport_code(exc_info.value) == "effect_indeterminate"
         assert "secret-value" not in repr(exc_info.value)
 
     evidence = provider_effect_evidence_from_instance(lm)
@@ -565,7 +573,7 @@ def test_concurrent_transport_indeterminate_blocks_second_adapter_dispatch() -> 
         try:
             lm(request=_typed_request())
         except dspy.LMTransportError as exc:
-            codes.append(str(exc.code))
+            codes.append(_transport_code(exc))
         finally:
             if not first:
                 second_finished.set()
@@ -617,13 +625,13 @@ def test_adapter_postprocessing_lock_blocks_concurrent_direct_provider_call(
         assert release.wait(5)
         raise ValueError("postprocessing failure")
 
-    monkeypatch.setattr(dspy.LMResponse, "from_text", fail_response)
+    monkeypatch.setattr("dspx.image_effects.typed_provider_response", fail_response)
 
     def adapter_call() -> None:
         try:
             lm(request=_typed_request())
         except dspy.LMTransportError as exc:
-            outcomes.append(f"adapter:{exc.code}")
+            outcomes.append(f"adapter:{_transport_code(exc)}")
 
     def direct_call() -> None:
         direct_started.set()

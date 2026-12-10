@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import dspy
-from dspy.core.types import LMConfig
+from dspy.lm15 import Config as LMConfig, Request as LMRequest
 import pytest
 
 import test_image_admission as admission_tests
@@ -339,9 +339,14 @@ def _drift_entry(params: dict[str, Any]) -> dict[str, object]:
                 program(**context.materialized())
 
         def typed(**config: Any):
-            messages = active.formatter.format(signature, [], context.materialized())
-            request = dspy.LMRequest(
-                model=model, messages=messages, config=LMConfig(**config)
+            system_text, messages = active.formatter.format(
+                signature, [], context.materialized()
+            )
+            request = LMRequest(
+                model=model,
+                system=system_text,
+                messages=messages,
+                config=LMConfig(**config),
             )
             return lambda: lm(request=request)
 
@@ -366,8 +371,10 @@ def _drift_entry(params: dict[str, Any]) -> dict[str, object]:
         probe("caller_config_max_tokens", typed(max_tokens=99))
         thinking = {"chat_template_kwargs": {"enable_thinking": True}}
         probe("caller_config_thinking", typed(extensions=thinking))
-        messages = active.formatter.format(signature, [], context.materialized())
-        baseline = dspy.LMRequest(model=model, messages=messages)
+        system_text, messages = active.formatter.format(
+            signature, [], context.materialized()
+        )
+        baseline = LMRequest(model=model, system=system_text, messages=messages)
         probe("caller_kwargs_max_tokens", lambda: lm(request=baseline, max_tokens=99))
         probe("control", run)
         report = {"probes": probes, "poisoned": session.poisoned}

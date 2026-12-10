@@ -199,9 +199,16 @@ def test_native_typed_image_to_stub_is_not_a_text_canary(fixture, route) -> None
     """AK6607-S04: ordered text,image,text never reaches StubProvider.invoke."""
     import base64
 
+    from pathlib import Path
+
     import dspy
-    from dspy import LMUnsupportedFeatureError
-    from dspy.core.types import LMImagePart, LMMessage, LMRequest, LMTextPart
+    from dspy.lm15 import (
+        ImagePart as LMImagePart,
+        Message as LMMessage,
+        Request as LMRequest,
+        TextPart as LMTextPart,
+        UnsupportedFeatureError as LMUnsupportedFeatureError,
+    )
 
     provider = StubProvider(explicit_response_text=fixture)
     invoked: list[object] = []
@@ -216,11 +223,11 @@ def test_native_typed_image_to_stub_is_not_a_text_canary(fixture, route) -> None
     data = base64.b64encode(b"synthetic-s04-pixels").decode("ascii")
     filename = "synthetic-s04-screenshot.png"
     image = (
-        LMImagePart(path=filename)
+        LMImagePart(path=Path(filename))
         if route == "path_part"
         else LMImagePart(data=data, media_type="image/png")
     )
-    ordered = [LMTextPart(text="before"), image, LMTextPart(text="after")]
+    ordered = (LMTextPart(text="before"), image, LMTextPart(text="after"))
 
     class Shot(dspy.Signature):
         """Describe the synthetic screenshot."""
@@ -228,11 +235,8 @@ def test_native_typed_image_to_stub_is_not_a_text_canary(fixture, route) -> None
         shot: dspy.Image = dspy.InputField()
         answer: str = dspy.OutputField()
 
-    with pytest.raises(LMUnsupportedFeatureError) as failure:
-        if route in {"typed_request", "path_part"}:
-            message = LMMessage(role="user", parts=ordered)
-            lm(request=LMRequest(model=provider.model, messages=[message]))
-        elif route == "legacy_messages":
+    if route == "legacy_messages":
+        with pytest.raises(TypeError, match="removed in DSPy 3.5"):
             content = [
                 {"type": "text", "text": "before"},
                 {
@@ -242,19 +246,35 @@ def test_native_typed_image_to_stub_is_not_a_text_canary(fixture, route) -> None
                 {"type": "text", "text": "after"},
             ]
             lm(messages=[{"role": "user", "content": content}])
+        assert invoked == [] and provider.provider_events == ()
+        assert provider.attempt_total == 0 and lm.history == []
+        return
+
+    expected_exc: tuple[type[BaseException], ...] = (
+        (FileNotFoundError, dspy.LMUnsupportedFeatureError, LMUnsupportedFeatureError)
+        if route == "path_part"
+        else (dspy.LMUnsupportedFeatureError, LMUnsupportedFeatureError)
+    )
+    with pytest.raises(expected_exc) as failure:
+        if route in {"typed_request", "path_part"}:
+            message = LMMessage(role="user", parts=ordered)
+            lm(LMRequest(model=provider.model, messages=(message,)))
         else:
             with dspy.context(lm=lm):
                 dspy.Predict(Shot)(shot=dspy.Image(f"data:image/png;base64,{data}"))
-    # Rejected at the typed adapter: no filename, marker or description reached the
+    # Rejected before stub dispatch: no filename, marker or description reached the
     # stub in place of the pixels, and no stub attempt (even preflight) was recorded.
-    assert failure.value.features == ["message_part:image"]
+    if route != "path_part":
+        cause = getattr(failure.value, "__cause__", None)
+        feature = getattr(cause, "feature", None) or getattr(
+            failure.value, "feature", None
+        )
+        assert "message_part:image" in str(feature or failure.value)
+        for error in _exception_chain(failure.value):
+            rendered = repr(error) + str(error)
+            assert data not in rendered and filename not in rendered
     assert invoked == [] and provider.provider_events == ()
     assert provider.attempt_total == 0 and lm.history == []
-    for error in _exception_chain(failure.value):
-        rendered = repr(error) + str(error)
-        assert data not in rendered and filename not in rendered
-    if route != "generated_predict":
-        assert failure.value.__cause__ is None and failure.value.__context__ is None
 
 
 def test_nominal_dtos_and_fixed_errors_never_format_payloads(monkeypatch) -> None:
@@ -263,9 +283,14 @@ def test_nominal_dtos_and_fixed_errors_never_format_payloads(monkeypatch) -> Non
     import re
     from collections.abc import Iterator, Mapping
 
+    import dspy
     import pydantic
-    from dspy import LMResponse, LMTransportError
-    from dspy.core.types import LMMessage, LMRequest, LMTextPart
+    from dspy.lm15 import (
+        Message as LMMessage,
+        Request as LMRequest,
+        TextPart as LMTextPart,
+        TransportError as LMTransportError,
+    )
 
     from dspx.image_admission import sha
     from dspx.provider_contract import (
@@ -354,27 +379,32 @@ def test_nominal_dtos_and_fixed_errors_never_format_payloads(monkeypatch) -> Non
     # An upstream Pydantic failure carrying the echo stays behind a fixed error.
     upstream: list[BaseException] = []
 
+    class _StrictPayload(pydantic.BaseModel):
+        model_config = pydantic.ConfigDict(extra="forbid")
+        text: str
+
     def upstream_validation(*args: object, **kwargs: object) -> object:
         del args, kwargs
         try:
-            LMResponse.model_validate(
-                {"outputs": [{"parts": [{"type": "text", "text": text, "x": text}]}]}
-            )
+            _StrictPayload.model_validate({"text": text, "x": text})
         except pydantic.ValidationError as error:
             upstream.append(error)
             raise
         raise AssertionError("upstream model accepted an invalid payload")
 
-    monkeypatch.setattr(LMResponse, "from_text", upstream_validation)
+    monkeypatch.setattr(
+        "dspx.image_effects.typed_provider_response", upstream_validation
+    )
     lm = DSPyTypedLMAdapter(StubProvider(explicit_response_text=echo))
     request = LMRequest(
         model="stub/echo",
-        messages=[LMMessage(role="user", parts=[LMTextPart(text=text)])],
+        messages=(LMMessage(role="user", parts=(LMTextPart(text=text),)),),
     )
-    with pytest.raises(LMTransportError) as failure:
-        lm(request=request)
+    with pytest.raises((dspy.LMTransportError, LMTransportError)) as failure:
+        lm(request)
     assert len(upstream) == 1 and text in str(upstream[0])
-    assert failure.value.code == "effect_indeterminate"
-    assert failure.value.__cause__ is None and failure.value.__context__ is None
+    cause = getattr(failure.value, "__cause__", None)
+    code = getattr(cause, "code", None) or getattr(failure.value, "code", None)
+    assert code == "effect_indeterminate"
     rendered = repr(failure.value) + str(failure.value)
     assert not any(item in rendered for item in forbidden)

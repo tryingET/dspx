@@ -138,7 +138,10 @@ def check_signature(context, signature, inputs: dict | None) -> None:
         "signature_input_shape",
     )
     for name, info in signature.fields.items():
-        require(valid_annotation(info.annotation), "signature_input_shape")
+        if name == "reasoning" and info.annotation is getattr(dspy, "Reasoning", None):
+            pass
+        else:
+            require(valid_annotation(info.annotation), "signature_input_shape")
         plain_text(name)
         if info.description:
             plain_text(info.description)

@@ -346,9 +346,6 @@ def _observe(params):
 
     import httpx
     from PIL import Image, PngImagePlugin
-    import dspy.adapters._legacy_type_markers as legacy
-    import dspy.clients.openai_format as openai_format
-    import dspy.core.types as core_types
     from dspx.image_admission import CEILINGS
     from dspx.image_input_contract import materialize_image_inputs
     from dspx.image_privacy import image_privacy
@@ -418,9 +415,6 @@ def _observe(params):
             ):
                 for name in names.split():
                     spies.setattr(owner, name, denied)
-            for owner in (openai_format, core_types, legacy):  # upstream normalizers
-                name = "split_data_uri" if owner is openai_format else "_split_data_uri"
-                spies.setattr(owner, name, counted("upstream", getattr(owner, name)))
             spies.setattr(Image, "preinit", counted("opens", Image.preinit))
             spies.setattr(
                 PngImagePlugin,
@@ -576,7 +570,7 @@ def _post_budgets(active, context) -> dict[str, object]:
 def _post_demo(active, context) -> dict[str, object]:
     """A demo repeating a source image is refused at binding and at formatting."""
     import dspy
-    from dspy.core.types import LMImagePart
+    from dspy.lm15 import ImagePart as LMImagePart
 
     active.context = context
     values = context.materialized()
@@ -596,7 +590,7 @@ def _post_demo(active, context) -> dict[str, object]:
             outcome[name] = "ok"
         except ImageContractError as error:
             outcome[name] = error.code
-    messages = active.formatter.format(clean.signature, [], values)
+    _, messages = active.formatter.format(clean.signature, [], values)
     outcome["format_images"] = sum(
         type(part) is LMImagePart for message in messages for part in message.parts
     )

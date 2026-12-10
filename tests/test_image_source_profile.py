@@ -20,7 +20,7 @@ import zlib
 import dspy
 from dspy.adapters.base import Adapter
 from dspy.clients.base_lm import GLOBAL_HISTORY
-from dspy.core.types import LMMessage, LMRequest
+from dspy.lm15 import Message as LMMessage, Request as LMRequest
 from dspy.utils.callback import BaseCallback
 import pytest
 
@@ -477,6 +477,8 @@ def _observer_entry(params):
             patch.setattr(owner, name, spy)
         for kind in (LMRequest, LMMessage):  # S16: no request repr or model_dump
             for name in ("__repr__", "model_dump", "model_dump_json"):
+                if not hasattr(kind, name):
+                    continue
                 label = f"{kind.__name__}.{name}"
                 patch.setattr(kind, name, _counting(label, getattr(kind, name)))
         hidden = _arm(observer, patch, params["tracking"])
@@ -576,10 +578,6 @@ _START, _END = "<<CUSTOM-TYPE-START-IDENTIFIER>>", "<<CUSTOM-TYPE-END-IDENTIFIER
 _REPAIR = (
     ("json_repair", "loads"),
     ("json_repair", "repair_json"),
-    ("dspy.adapters.base", "_expand_legacy_custom_type_markers_in_lm_message"),
-    ("dspy.adapters.base", "_expand_legacy_custom_type_markers_in_chat_message"),
-    ("dspy.adapters._legacy_type_markers", "_parse_legacy_payload"),
-    ("dspy.adapters.types.base_type", "split_message_content_for_custom_types"),
     ("dspy.adapters.types.image", "encode_image"),
     ("dspy.adapters.types.image:Image", "__init__"),
     ("dspx.image_privacy", "LMTextPart"),
