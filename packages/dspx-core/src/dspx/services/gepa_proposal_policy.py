@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -226,14 +227,30 @@ class GEPAReceiptCallback:
     candidates_rejected: int = 0
     budget_updates: int = 0
     continuing_errors: int = 0
+    merge_attempts: int = 0
+    merge_accepted: int = 0
+    merge_rejected: int = 0
+    pareto_front_updates: int = 0
+    state_saves: int = 0
+    evaluation_skips: int = 0
+    combee_proposals: int = 0
 
     def on_proposal_start(self, event: object) -> None:
         del event
         self.proposal_starts += 1
 
     def on_proposal_end(self, event: object) -> None:
-        del event
         self.proposal_ends += 1
+        if isinstance(event, Mapping):
+            meta = dict(event).get("metadata")
+            if isinstance(meta, Mapping) and any(
+                str(key).startswith("combee:") for key in meta
+            ):
+                self.combee_proposals += 1
+
+    def record_combee_proposal(self, metadata: object = None) -> None:
+        del metadata
+        self.combee_proposals += 1
 
     def on_candidate_accepted(self, event: object) -> None:
         del event
@@ -242,6 +259,30 @@ class GEPAReceiptCallback:
     def on_candidate_rejected(self, event: object) -> None:
         del event
         self.candidates_rejected += 1
+
+    def on_merge_attempted(self, event: object) -> None:
+        del event
+        self.merge_attempts += 1
+
+    def on_merge_accepted(self, event: object) -> None:
+        del event
+        self.merge_accepted += 1
+
+    def on_merge_rejected(self, event: object) -> None:
+        del event
+        self.merge_rejected += 1
+
+    def on_pareto_front_updated(self, event: object) -> None:
+        del event
+        self.pareto_front_updates += 1
+
+    def on_state_saved(self, event: object) -> None:
+        del event
+        self.state_saves += 1
+
+    def on_evaluation_skipped(self, event: object) -> None:
+        del event
+        self.evaluation_skips += 1
 
     def on_budget_updated(self, event: object) -> None:
         del event
@@ -258,6 +299,13 @@ class GEPAReceiptCallback:
             "proposal_ends": self.proposal_ends,
             "candidates_accepted": self.candidates_accepted,
             "candidates_rejected": self.candidates_rejected,
+            "merge_attempts": self.merge_attempts,
+            "merge_accepted": self.merge_accepted,
+            "merge_rejected": self.merge_rejected,
+            "pareto_front_updates": self.pareto_front_updates,
+            "state_saves": self.state_saves,
+            "evaluation_skips": self.evaluation_skips,
+            "combee_proposals": self.combee_proposals,
             "budget_updates": self.budget_updates,
             "continuing_errors": self.continuing_errors,
             "event_payloads_retained": False,

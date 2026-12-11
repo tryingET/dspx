@@ -160,27 +160,49 @@ def test_gepa_optimize_saves_loadable_program(
 
     assert set(gepa_kwargs) == {
         "auto",
+        "candidate_selection_strategy",
+        "component_selector",
         "max_full_evals",
+        "max_merge_invocations",
         "max_metric_calls",
         "num_threads",
         "reflection_lm",
+        "reflection_minibatch_size",
         "seed",
+        "skip_perfect_score",
         "track_best_outputs",
         "track_stats",
+        "use_merge",
         "gepa_kwargs",
     }
     assert gepa_kwargs["num_threads"] == 1
     assert gepa_kwargs["track_stats"] is True
     assert gepa_kwargs["track_best_outputs"] is False
+    assert gepa_kwargs["use_merge"] is True
+    assert gepa_kwargs["max_merge_invocations"] == 5
+    assert gepa_kwargs["candidate_selection_strategy"] == "pareto"
+    assert gepa_kwargs["reflection_minibatch_size"] == 3
+    assert gepa_kwargs["skip_perfect_score"] is True
+    assert gepa_kwargs["component_selector"] == "round_robin"
     assert type(gepa_kwargs["reflection_lm"]).__name__ == "TerminalGEPAReflectionLM"
     advanced = cast(dict[str, object], gepa_kwargs["gepa_kwargs"])
     assert set(advanced) == {
         "acceptance_criterion",
+        "cache_evaluation",
         "callbacks",
+        "frontier_type",
+        "merge_val_overlap_floor",
         "sampling_strategy",
         "selection_strategy",
+        "use_cloudpickle",
+        "val_evaluation_policy",
     }
     assert advanced["acceptance_criterion"] == "strict_improvement"
+    assert advanced["frontier_type"] == "instance"
+    assert advanced["merge_val_overlap_floor"] == 5
+    assert advanced["val_evaluation_policy"] == "full_eval"
+    assert advanced["cache_evaluation"] is False
+    assert advanced["use_cloudpickle"] is False
     callbacks = cast(list[object], advanced["callbacks"])
     assert len(callbacks) == 1
     assert type(callbacks[0]).__name__ == "GEPAReceiptCallback"
@@ -197,7 +219,14 @@ def test_gepa_optimize_saves_loadable_program(
     manifest = json.loads((res.out_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["dspy_version"] == "3.5.0"
     assert manifest["gepa_version"] == "0.1.4"
+    assert (
+        manifest["gepa"]["gepa_git_rev"] == "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47"
+    )
     assert manifest["gepa"]["proposal_config"] == proposal_config.to_manifest()
+    assert (
+        manifest["gepa"]["search_config"]["schema_version"]
+        == "dspx-gepa-search-config-v1"
+    )
     assert manifest["gepa"]["metric_budget_semantics"] == (
         "iteration_boundary_stop_threshold_not_hard_ceiling"
     )

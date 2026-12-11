@@ -13,6 +13,7 @@ explicit = true
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
+gepa = { git = "https://github.com/gepa-ai/gepa.git", rev = "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47" }
 
 [dependency-groups]
 dev = [

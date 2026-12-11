@@ -16,49 +16,24 @@ import time
 from typing import Any, Mapping, Sequence, cast
 
 from dspx.services.gepa_proposal_policy import GEPAProposalConfig
+from dspx.services.gepa_search_policy import GEPASearchConfig
+from dspx.services.optimize_gepa_child_codec import (
+    CHILD_MAX_ERROR_MESSAGE_CHARS,
+    CHILD_MAX_STDIN_BYTES,
+    CHILD_REQUEST_SCHEMA,
+    CHILD_RESULT_SCHEMA,
+    build_gepa_child_request,
+    decode_gepa_child_request,
+    reconstruct_child_error,
+    serialize_child_error,
+)
 
 CHILD_MODULE = "dspx.services.optimize_gepa_child"
-CHILD_REQUEST_SCHEMA = "dspx-gepa-optimize-child-request-v1"
-CHILD_RESULT_SCHEMA = "dspx-gepa-optimize-child-result-v1"
 CHILD_MAX_STDOUT_BYTES = 4 * 1024 * 1024
-CHILD_MAX_STDIN_BYTES = 1024 * 1024
-CHILD_MAX_ERROR_MESSAGE_CHARS = 4000
 CHILD_MAX_MLFLOW_WARNINGS = 64
 CHILD_EXIT_OK = 0
 CHILD_EXIT_ERROR = 5
 
-_REQUEST_KEYS = frozenset(
-    {
-        "schema_version",
-        "program_path",
-        "train_path",
-        "out_dir",
-        "input_keys",
-        "output_keys",
-        "val_path",
-        "student_provider",
-        "reflection_provider",
-        "auto",
-        "max_metric_calls",
-        "max_full_evals",
-        "metric",
-        "output_weights",
-        "seed",
-        "nrows",
-        "num_threads",
-        "proposal_config",
-    }
-)
-_PROPOSAL_CONFIG_KEYS = frozenset(
-    {
-        "sampling",
-        "proposal_n",
-        "proposal_p",
-        "selection",
-        "top_k",
-        "acceptance",
-    }
-)
 _OK_ENVELOPE_KEYS = frozenset(
     {"schema_version", "kind", "result", "mlflow_fluent_warnings"}
 )
@@ -66,6 +41,20 @@ _ERROR_ENVELOPE_KEYS = frozenset(
     {"schema_version", "kind", "error", "mlflow_fluent_warnings"}
 )
 _MLFLOW_FLUENT_LOGGER = "mlflow.tracing.fluent"
+
+__all__ = [
+    "CHILD_EXIT_ERROR",
+    "CHILD_EXIT_OK",
+    "CHILD_MODULE",
+    "CHILD_REQUEST_SCHEMA",
+    "CHILD_RESULT_SCHEMA",
+    "GEPAOptimizeChildOutputLimit",
+    "build_gepa_child_request",
+    "child_environment",
+    "default_child_argv",
+    "main",
+    "run_gepa_optimize_child",
+]
 
 
 class GEPAOptimizeChildOutputLimit(RuntimeError):
@@ -88,59 +77,6 @@ def child_environment() -> dict[str, str]:
     if package_root not in parts:
         env["PYTHONPATH"] = os.pathsep.join([package_root, *parts])
     return env
-
-
-def build_gepa_child_request(
-    *,
-    program_path: Path,
-    train_path: Path,
-    out_dir: Path,
-    input_keys: list[str] | None,
-    output_keys: list[str] | None,
-    val_path: Path | None,
-    student_provider: str | None,
-    reflection_provider: str | None,
-    auto: str | None,
-    max_metric_calls: int | None,
-    max_full_evals: int | None,
-    metric: str,
-    output_weights: dict[str, float] | None,
-    seed: int,
-    nrows: int | None,
-    num_threads: int,
-    proposal_config: GEPAProposalConfig,
-) -> dict[str, Any]:
-    return {
-        "schema_version": CHILD_REQUEST_SCHEMA,
-        "program_path": str(program_path),
-        "train_path": str(train_path),
-        "out_dir": str(out_dir),
-        "input_keys": list(input_keys) if input_keys is not None else None,
-        "output_keys": list(output_keys) if output_keys is not None else None,
-        "val_path": str(val_path) if val_path is not None else None,
-        "student_provider": student_provider,
-        "reflection_provider": reflection_provider,
-        "auto": auto,
-        "max_metric_calls": max_metric_calls,
-        "max_full_evals": max_full_evals,
-        "metric": metric,
-        "output_weights": (
-            {str(k): float(v) for k, v in output_weights.items()}
-            if output_weights is not None
-            else None
-        ),
-        "seed": seed,
-        "nrows": nrows,
-        "num_threads": num_threads,
-        "proposal_config": {
-            "sampling": proposal_config.sampling,
-            "proposal_n": proposal_config.proposal_n,
-            "proposal_p": proposal_config.proposal_p,
-            "selection": proposal_config.selection,
-            "top_k": proposal_config.top_k,
-            "acceptance": proposal_config.acceptance,
-        },
-    }
 
 
 def _reap_child_process(process: subprocess.Popen[bytes]) -> None:
@@ -251,45 +187,6 @@ def _reemit_mlflow_warnings(warnings: object) -> None:
             logger.warning("%s", item)
 
 
-def _reconstruct_child_error(error: Mapping[str, Any]) -> Exception:
-    error_type = str(error.get("type") or "RuntimeError")
-    message = str(error.get("message") or "GEPA optimizer child failed")
-
-    if error_type == "ValueError":
-        return ValueError(message)
-    if error_type == "KeyError":
-        return KeyError(message)
-    if error_type == "FileNotFoundError":
-        return FileNotFoundError(message)
-    if error_type == "ProviderSelectionRequiredError":
-        from dspx.provider_registry import ProviderSelectionRequiredError
-
-        return ProviderSelectionRequiredError(message)
-    if error_type == "UnsupportedProviderError":
-        from dspx.provider_registry import UnsupportedProviderError
-
-        return UnsupportedProviderError(message)
-    if error_type == "UnknownProviderError":
-        from dspx.provider_registry import UnknownProviderError
-
-        return UnknownProviderError(message)
-    if error_type == "PermissionError":
-        return PermissionError(message)
-    if error_type in {"LMTransportError", "TransportError"}:
-        from dspy.lm15 import TransportError
-
-        return TransportError(
-            message,
-            code=str(error.get("code") or "effect_indeterminate"),
-            provider=str(error.get("provider") or "unknown"),
-        )
-    if error_type in {"LMUnsupportedFeatureError", "UnsupportedFeatureError"}:
-        from dspy.lm15 import UnsupportedFeatureError
-
-        return UnsupportedFeatureError(message)
-    return RuntimeError(message)
-
-
 def run_gepa_optimize_child(
     payload: Mapping[str, Any],
     *,
@@ -339,13 +236,10 @@ def run_gepa_optimize_child(
             envelope.get("error"), dict
         ):
             raise RuntimeError("GEPA optimizer child error envelope shape drifted")
-        raise _reconstruct_child_error(cast(dict[str, Any], envelope["error"]))
+        raise reconstruct_child_error(cast(dict[str, Any], envelope["error"]))
     raise RuntimeError(
         f"GEPA optimizer child envelope kind {kind!r} mismatched exit status {completed.returncode}"
     )
-
-
-# --- child entrypoint -------------------------------------------------------
 
 
 class _BoundedWarningHandler(logging.Handler):
@@ -357,40 +251,6 @@ class _BoundedWarningHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         if len(self.messages) < self.limit:
             self.messages.append(record.getMessage()[:CHILD_MAX_ERROR_MESSAGE_CHARS])
-
-
-def _serialize_error(exc: Exception) -> dict[str, Any]:
-    message = str(exc)
-    if (
-        isinstance(exc, KeyError)
-        and len(exc.args) == 1
-        and isinstance(exc.args[0], str)
-    ):
-        message = exc.args[0]
-    payload: dict[str, Any] = {
-        "type": type(exc).__name__,
-        "message": message[:CHILD_MAX_ERROR_MESSAGE_CHARS],
-    }
-    for attr in ("code", "model", "provider"):
-        value = getattr(exc, attr, None)
-        if isinstance(value, str):
-            payload[attr] = value[:256]
-    return payload
-
-
-def _decode_request(raw: bytes) -> dict[str, Any]:
-    if len(raw) > CHILD_MAX_STDIN_BYTES:
-        raise ValueError("GEPA optimizer child request exceeds size limit")
-    payload = json.loads(raw.decode("utf-8"))
-    if (
-        not isinstance(payload, dict)
-        or set(payload) != _REQUEST_KEYS
-        or payload["schema_version"] != CHILD_REQUEST_SCHEMA
-        or not isinstance(payload["proposal_config"], dict)
-        or set(payload["proposal_config"]) != _PROPOSAL_CONFIG_KEYS
-    ):
-        raise ValueError("GEPA optimizer child request shape drifted")
-    return cast(dict[str, Any], payload)
 
 
 def _write_envelope(envelope_fd: int, envelope: Mapping[str, Any]) -> None:
@@ -415,7 +275,7 @@ def main() -> int:
     fluent_logger.addHandler(warning_handler)
     try:
         raw = sys.stdin.buffer.read(CHILD_MAX_STDIN_BYTES + 1)
-        request = _decode_request(raw)
+        request = decode_gepa_child_request(raw)
 
         from dspx.services.optimize_service import _run_gepa_optimize_in_process
         from dspx.tracing import enable_mlflow_from_env
@@ -431,6 +291,7 @@ def main() -> int:
             top_k=cfg_raw["top_k"],
             acceptance=cfg_raw["acceptance"],
         )
+        search_config = GEPASearchConfig.from_dict(request["search_config"])
         result = _run_gepa_optimize_in_process(
             program_path=Path(str(request["program_path"])),
             train_path=Path(str(request["train_path"])),
@@ -453,6 +314,7 @@ def main() -> int:
             nrows=request["nrows"],
             num_threads=int(request["num_threads"]),
             proposal_config=proposal_config,
+            search_config=search_config,
         )
         _write_envelope(
             envelope_fd,
@@ -470,6 +332,8 @@ def main() -> int:
                     "student_provider": result.student_provider,
                     "reflection_provider": result.reflection_provider,
                     "proposal_config": result.proposal_config,
+                    "search_config": result.search_config,
+                    "checkpoint_receipt": result.checkpoint_receipt,
                     "run_stats": result.run_stats,
                 },
             },
@@ -482,7 +346,7 @@ def main() -> int:
                 "schema_version": CHILD_RESULT_SCHEMA,
                 "kind": "error",
                 "mlflow_fluent_warnings": warning_handler.messages,
-                "error": _serialize_error(exc),
+                "error": serialize_child_error(exc),
             },
         )
         return CHILD_EXIT_ERROR

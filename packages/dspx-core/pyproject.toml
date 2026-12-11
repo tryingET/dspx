@@ -16,6 +16,7 @@ classifiers = [
 dependencies = [
   "beautifulsoup4>=4.13.5",
   "dspy==3.5.0",
+  "gepa>=0.1.4,<0.2.0",
   "duckduckgo-search>=8.1.1",
   "httpx>=0.28.1",
   "jsonschema>=4.23.0",

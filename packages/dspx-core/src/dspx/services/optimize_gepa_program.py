@@ -147,6 +147,17 @@ def _normalize_output_from_program(
     return fn
 
 
+def _reflective_dataset_enricher_from_program(
+    mod: object,
+) -> Optional[Callable[..., object]]:
+    """Optional program hook implementing GEPA's ReflectiveDatasetEnricher protocol."""
+
+    fn = getattr(mod, "enrich_reflective_dataset", None)
+    if fn is None or not callable(fn):
+        return None
+    return fn
+
+
 def _infer_io_from_student(student: object) -> Tuple[List[str], List[str]]:
     # We intentionally keep the first GEPA slice narrow:
     # require a `student.predict` with a DSPy signature for field discovery.
