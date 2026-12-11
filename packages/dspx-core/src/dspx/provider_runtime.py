@@ -154,13 +154,15 @@ def provider_metadata_from_instance(
             "model_type": lm.model_type,
             "typed_contract": "typed_lm",
             "capabilities": {
-                "supports_tools": False,
+                "supports_tools": bool(lm.supports_function_calling),
                 "code_exec": False,
                 "json_mode": False,
                 "multi_turn": True,
-                "structured_output_format": "none",
-                "supports_vision": False,
-                "supports_audio": False,
+                "structured_output_format": "xml",
+                "supports_vision": bool(lm.enable_multimodal),
+                "supports_audio": bool(lm.enable_multimodal),
+                "supports_documents": bool(lm.enable_multimodal),
+                "supports_reasoning": bool(lm.supports_reasoning),
             },
             "runtime": runtime,
         }
@@ -241,6 +243,21 @@ def provider_effect_evidence_from_instance(
             "terminal_effect": terminal.value if terminal is not None else None,
             "attempts": _project_provider_attempts_locked(provider),
         }
+
+
+def provider_lm15_evidence_from_instance(
+    lm: DSPyTypedLMAdapter,
+    *,
+    adapter: object | None = None,
+) -> dict[str, Any]:
+    """Return bounded secret-free DSPy 3.5 adapter and lm15 content summary for receipts."""
+    from .dspy_adapter import build_lm15_receipt_context
+
+    if type(lm.provider) not in {StubProvider, OpenAICompatibleProvider}:
+        raise ValueError("provider lm15 evidence requires a supported provider")
+    provider = cast(StubProvider | OpenAICompatibleProvider, lm.provider)
+    with provider.operation_lock:
+        return build_lm15_receipt_context(lm=lm, adapter=adapter)
 
 
 def invoke_provider(

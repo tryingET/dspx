@@ -916,7 +916,7 @@ def test_generated_direct_run_projects_in_process_provider_effect_evidence(
                     {
                         "message": {
                             "role": "assistant",
-                            "content": "[[ ## urgency ## ]]\nhigh\n[[ ## completed ## ]]",
+                            "content": "<urgency>\nhigh\n</urgency>",
                         }
                     }
                 ],

@@ -15,6 +15,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from .lm15_openai_codec import (
+    OpenAIResponseValidationError as _ResponseFailure,
+    openai_chat_request_payload,
+    parse_openai_chat_response,
+)
+from .lm15_parts import ProviderContentSummary, ProviderRefusalPart
 from .policy import (
     allow_network_mutate,
     check_capability,
@@ -23,11 +29,10 @@ from .policy import (
 )
 from .provider_contract import (
     EffectDisposition,
+    ImageClientBinding,
     ProviderAttemptEvent,
     ProviderInvocationError,
-    ProviderMessage,
     ProviderRequest,
-    ImageClientBinding,
     ProviderResult,
     requested_model_for_event,
 )
@@ -35,28 +40,8 @@ from .provider_contract import (
 _PROVIDER_KIND: Final = "openai-compatible"
 _FAILURE_MESSAGE: Final = "DSPx openai-compatible provider invocation failed"
 _MAX_MODEL_CHARS: Final = 256
-_MAX_MESSAGES: Final = 256
-_MAX_INPUT_CHARS: Final = 1_000_000
-_MAX_OUTPUT_CHARS: Final = 1_000_000
 _MAX_RESPONSE_BYTES: Final = 2_000_000
-_MAX_USAGE_TOKENS: Final = 1_000_000_000
-_USAGE_KEYS: Final = frozenset({"prompt_tokens", "completion_tokens", "total_tokens"})
-# OpenAI/vLLM 0.27 extras: null-only, bounded reasoning, null/object usage details.
-# Extras are never consumed; unallowlisted fields remain a completed failure.
-_MESSAGE_NULL_ONLY_KEYS: Final = frozenset(
-    {"refusal", "annotations", "audio", "function_call"}
-)
-_MESSAGE_REASONING_KEYS: Final = frozenset({"reasoning", "reasoning_content"})
-_USAGE_DETAIL_KEYS: Final = frozenset(
-    {"prompt_tokens_details", "completion_tokens_details"}
-)
 _PATH_SEGMENT = re.compile(r"^[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)*$")
-
-
-class _ResponseFailure(Exception):
-    def __init__(self, observed_model: str | None = None) -> None:
-        super().__init__("invalid response")
-        self.observed_model = observed_model
 
 
 def _default_transport() -> httpx.BaseTransport:
@@ -64,7 +49,7 @@ def _default_transport() -> httpx.BaseTransport:
 
 
 class OpenAICompatibleProvider:
-    """One synchronous text-only chat-completions transport with no DSPy inheritance."""
+    """One synchronous loopback-only chat-completions transport with no DSPy inheritance."""
 
     def __init__(
         self,
@@ -72,6 +57,7 @@ class OpenAICompatibleProvider:
         base_url: str,
         model: str,
         timeout: float = 30.0,
+        supports_reasoning: bool = False,
         _transport: httpx.BaseTransport | None = None,
         _image_session: object | None = None,
     ) -> None:
@@ -85,6 +71,9 @@ class OpenAICompatibleProvider:
                 transport=_transport,
             )
         self.image_session = _image_session
+        self._supports_native_reasoning = (
+            False if _image_session is not None else bool(supports_reasoning)
+        )
         self._base_url, self._endpoint = _validated_endpoint(base_url)
         self._model = _validated_model(model)
         configured_timeout = _validated_timeout(timeout)
@@ -107,12 +96,23 @@ class OpenAICompatibleProvider:
         )
         self._operation_lock = ReentrantLock()
         self._events: deque[ProviderAttemptEvent] = deque(maxlen=64)
+        self._content_summaries: deque[ProviderContentSummary] = deque(maxlen=64)
         self._attempt_total = 0
         self._terminal_effect: EffectDisposition | None = None
         self._indeterminate_latched = False
         self._image_client_binding = ImageClientBinding.for_session(
             _image_session, self._client, transport
         )
+
+    @property
+    def supports_native_reasoning(self) -> bool:
+        with self._operation_lock:
+            return self._supports_native_reasoning
+
+    @property
+    def content_summaries(self) -> tuple[ProviderContentSummary, ...]:
+        with self._operation_lock:
+            return tuple(self._content_summaries)
 
     @property
     def operation_lock(self) -> ReentrantLock:
@@ -175,7 +175,7 @@ class OpenAICompatibleProvider:
 
         requested_model = requested_model_for_event(request, _validated_model)
         try:
-            payload = self._request_payload(request)
+            payload, content_summary = self._request_payload_with_summary(request)
             canonical_base, canonical_endpoint = _validated_endpoint(self._base_url)
             if canonical_base != self._base_url or canonical_endpoint != self._endpoint:
                 raise ValueError("provider endpoint identity changed")
@@ -240,7 +240,7 @@ class OpenAICompatibleProvider:
             )
 
         try:
-            text, usage, observed_model = self._validated_response(body)
+            parsed = parse_openai_chat_response(body, expected_model=self.model)
         except _ResponseFailure as exc:
             observed_model = exc.observed_model
             failure = EffectDisposition.COMPLETED_FAILURE
@@ -248,6 +248,7 @@ class OpenAICompatibleProvider:
             observed_model = None
             failure = EffectDisposition.COMPLETED_FAILURE
         else:
+            observed_model = parsed.observed_model
             failure = None
         if failure is not None:
             self._fail(
@@ -257,6 +258,22 @@ class OpenAICompatibleProvider:
                 disposition=failure,
             )
 
+        resp_counts: dict[str, int] = {}
+        if parsed.reasoning:
+            resp_counts["thinking"] = 1
+        if parsed.refusal:
+            resp_counts["refusal"] = 1
+        elif parsed.text or not parsed.tool_calls:
+            resp_counts["text"] = 1
+        if parsed.tool_calls:
+            resp_counts["tool_call"] = len(parsed.tool_calls)
+        self._content_summaries.append(
+            content_summary.with_response(
+                response_part_counts=resp_counts,
+                tool_call_names=[call.name for call in parsed.tool_calls],
+                reasoning_chars=len(parsed.reasoning) if parsed.reasoning else 0,
+            )
+        )
         disposition = EffectDisposition.COMPLETED_SUCCESS
         self._record(
             requested_model=requested_model,
@@ -264,12 +281,19 @@ class OpenAICompatibleProvider:
             dispatch_count=1,
             disposition=disposition,
         )
+        extra_parts = (
+            (ProviderRefusalPart(text=parsed.refusal),) if parsed.refusal else ()
+        )
         return ProviderResult(
-            text=text,
+            text=parsed.text,
             model=self.model,
             effect_disposition=disposition,
-            usage=usage,
+            usage=parsed.usage,
             provider_data={"provider_kind": _PROVIDER_KIND},
+            reasoning=parsed.reasoning,
+            tool_calls=parsed.tool_calls,
+            finish_reason=parsed.finish_reason,
+            parts=extra_parts,
         )
 
     def latch_indeterminate_after_dispatch(self) -> None:
@@ -297,102 +321,20 @@ class OpenAICompatibleProvider:
         with self._operation_lock:
             self._client.close()
 
+    def _request_payload_with_summary(
+        self, request: ProviderRequest
+    ) -> tuple[dict[str, object], ProviderContentSummary]:
+        return openai_chat_request_payload(request, model=self.model)
+
     def _request_payload(self, request: ProviderRequest) -> dict[str, object]:
-        if type(request) is not ProviderRequest or request.model != self.model:
-            raise ValueError("provider request identity is invalid")
-        if request.image_binding is not None:
-            raise ValueError("provider image admission is unavailable")
-        if not request.messages or len(request.messages) > _MAX_MESSAGES:
-            raise ValueError("provider request message count is invalid")
-        total_chars = 0
-        messages: list[dict[str, str]] = []
-        for message in request.messages:
-            if (
-                type(message) is not ProviderMessage
-                or message.role not in {"system", "user", "assistant"}
-                or not isinstance(message.text, str)
-            ):
-                raise ValueError("provider request message is invalid")
-            total_chars += len(message.text)
-            if total_chars > _MAX_INPUT_CHARS:
-                raise ValueError("provider request exceeds the input bound")
-            messages.append({"role": message.role, "content": message.text})
-        return {"model": self.model, "messages": messages}
+        payload, _ = self._request_payload_with_summary(request)
+        return payload
 
     def _validated_response(self, body: bytes) -> tuple[str, dict[str, int], str]:
-        payload = json.loads(body)
-        if not isinstance(payload, dict):
-            raise _ResponseFailure()
-        if payload.get("model") != self.model:
-            raise _ResponseFailure()
-        observed_model = self.model
-        choices = payload.get("choices")
-        if not isinstance(choices, list) or len(choices) != 1:
-            raise _ResponseFailure(observed_model)
-        choice = choices[0]
-        if not isinstance(choice, dict):
-            raise _ResponseFailure(observed_model)
-        message = choice.get("message")
-        if (
-            not isinstance(message, dict)
-            or not {"role", "content"} <= set(message)
-            or not set(message)
-            <= ({"role", "content"} | _MESSAGE_NULL_ONLY_KEYS | _MESSAGE_REASONING_KEYS)
-            or message.get("role") != "assistant"
-            or not isinstance(message.get("content"), str)
-            or "text" in choice
-        ):
-            raise _ResponseFailure(observed_model)
-        for key in _MESSAGE_NULL_ONLY_KEYS & set(message):
-            if message[key] is not None:
-                raise _ResponseFailure(observed_model)
-        for key in _MESSAGE_REASONING_KEYS & set(message):
-            reasoning = message[key]
-            if reasoning is not None and (
-                not isinstance(reasoning, str) or len(reasoning) > _MAX_OUTPUT_CHARS
-            ):
-                raise _ResponseFailure(observed_model)
-        text = message["content"]
-        if len(text) > _MAX_OUTPUT_CHARS:
-            raise _ResponseFailure(observed_model)
-
-        if "usage" not in payload:
-            return text, {}, self.model
-        usage_payload = payload["usage"]
-        if (
-            not isinstance(usage_payload, dict)
-            or not _USAGE_KEYS <= set(usage_payload)
-            or not set(usage_payload) <= (_USAGE_KEYS | _USAGE_DETAIL_KEYS)
-        ):
-            raise _ResponseFailure(observed_model)
-        for key in _USAGE_DETAIL_KEYS & set(usage_payload):
-            if usage_payload[key] is not None and not isinstance(
-                usage_payload[key], dict
-            ):
-                raise _ResponseFailure(observed_model)
-        usage_payload = {key: usage_payload[key] for key in _USAGE_KEYS}
-        if any(
-            not isinstance(value, int)
-            or isinstance(value, bool)
-            or value < 0
-            or value > _MAX_USAGE_TOKENS
-            for value in usage_payload.values()
-        ):
-            raise _ResponseFailure(observed_model)
-        if (
-            usage_payload["total_tokens"]
-            != usage_payload["prompt_tokens"] + usage_payload["completion_tokens"]
-        ):
-            raise _ResponseFailure(observed_model)
-        return (
-            text,
-            {
-                "input_tokens": usage_payload["prompt_tokens"],
-                "output_tokens": usage_payload["completion_tokens"],
-                "total_tokens": usage_payload["total_tokens"],
-            },
-            self.model,
-        )
+        parsed = parse_openai_chat_response(body, expected_model=self.model)
+        if parsed.tool_calls or parsed.refusal is not None:
+            raise _ResponseFailure(parsed.observed_model)
+        return parsed.text, parsed.usage, parsed.observed_model
 
     def _record(
         self,

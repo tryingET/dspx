@@ -744,7 +744,7 @@ def _openai_runtime(
                     {
                         "message": {
                             "role": "assistant",
-                            "content": "[[ ## urgency ## ]]\nhigh\n[[ ## completed ## ]]",
+                            "content": "<urgency>\nhigh\n</urgency>",
                         }
                     }
                 ],
@@ -894,11 +894,8 @@ def test_default_program_runtime_adapter_handles_plan_and_legacy_reasoning() -> 
     cot = dspy.ChainOfThought("ticket_text -> urgency")
     adapter = default_program_runtime_adapter()
     for content, expected_attempts in (
-        ("[[ ## plan ## ]]\nstep\n[[ ## urgency ## ]]\nhigh\n[[ ## completed ## ]]", 1),
-        (
-            "[[ ## reasoning ## ]]\nstep\n[[ ## urgency ## ]]\nhigh\n[[ ## completed ## ]]",
-            1,
-        ),
+        ("<plan>\nstep\n</plan>\n<urgency>\nhigh\n</urgency>", 1),
+        ("<reasoning>\nstep\n</reasoning>\n<urgency>\nhigh\n</urgency>", 1),
         (json.dumps({"plan": "step", "urgency": "high"}), 2),
         (json.dumps({"reasoning": "step", "urgency": "high"}), 2),
     ):

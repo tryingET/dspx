@@ -900,6 +900,7 @@ def build_run_receipt(
     tokens_prompt: int | None = None,
     tokens_completion: int | None = None,
     capture_context: bool = True,
+    lm15_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a versioned run receipt for replay/explain.
 
@@ -990,6 +991,8 @@ def build_run_receipt(
     # Execution context (for Consciousness phase)
     if capture_context:
         receipt["execution_context"] = _get_execution_context()
+    if lm15_context is not None:
+        receipt["lm15_context"] = _json_safe(dict(lm15_context))
 
     # Extra fields (don't overwrite core fields)
     for k, v in (extra or {}).items():
@@ -1127,13 +1130,5 @@ def get_branch_name(
 
 
 def compute_latency_ms(start_time: datetime) -> float:
-    """Compute latency in milliseconds from start time to now.
-
-    Args:
-        start_time: When execution started (UTC)
-
-    Returns:
-        Latency in milliseconds
-    """
-    delta = datetime.now(timezone.utc) - start_time
-    return delta.total_seconds() * 1000
+    """Compute latency in milliseconds from start time (UTC) to now."""
+    return (datetime.now(timezone.utc) - start_time).total_seconds() * 1000

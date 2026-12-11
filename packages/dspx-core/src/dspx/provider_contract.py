@@ -8,6 +8,20 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Callable, Mapping, Protocol, runtime_checkable, cast
 
+from .lm15_parts import (
+    FinishReason as FinishReason,
+    ProviderContentSummary as ProviderContentSummary,
+    ProviderMediaPart as ProviderMediaPart,
+    ProviderReasoningConfig as ProviderReasoningConfig,
+    ProviderRefusalPart as ProviderRefusalPart,
+    ProviderRichMessage as ProviderRichMessage,
+    ProviderThinkingPart as ProviderThinkingPart,
+    ProviderToolCallPart as ProviderToolCallPart,
+    ProviderToolChoice as ProviderToolChoice,
+    ProviderToolResultPart as ProviderToolResultPart,
+    ProviderToolSpec as ProviderToolSpec,
+)
+
 
 class EffectDisposition(StrEnum):
     """What is known about provider effects after an invocation attempt."""
@@ -67,8 +81,13 @@ class ProviderRequest:
     """DSPx-owned provider request, intentionally distinct from DSPy LMRequest."""
 
     model: str = field(repr=False)
-    messages: tuple[ProviderMessage | ProviderPartsMessage, ...] = field(repr=False)
+    messages: tuple[
+        ProviderMessage | ProviderPartsMessage | ProviderRichMessage, ...
+    ] = field(repr=False)
     image_binding: object | None = field(default=None, repr=False)
+    tools: tuple[ProviderToolSpec, ...] = field(default=(), repr=False)
+    tool_choice: ProviderToolChoice | None = field(default=None, repr=False)
+    reasoning: ProviderReasoningConfig | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +99,12 @@ class ProviderResult:
     effect_disposition: EffectDisposition = field(repr=False)
     usage: Mapping[str, int] = field(default_factory=dict, repr=False)
     provider_data: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    reasoning: str | None = field(default=None, repr=False)
+    tool_calls: tuple[ProviderToolCallPart, ...] = field(default=(), repr=False)
+    finish_reason: FinishReason = field(default="stop", repr=False)
+    parts: tuple[ProviderThinkingPart | ProviderRefusalPart, ...] = field(
+        default=(), repr=False
+    )
 
 
 class ProviderInvocationError(RuntimeError):

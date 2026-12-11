@@ -11,17 +11,16 @@ from dspy import BaseLM
 from dspy.lm15 import (
     Request as LMRequest,
     Response as LMResponse,
-    TextPart as LMTextPart,
     TransportError as LMTransportError,
     UnsupportedFeatureError as LMUnsupportedFeatureError,
 )
 
+from .lm15_translation import lm15_request_to_provider
 from .openai_compatible_provider import OpenAICompatibleProvider
 from .provider_contract import (
     EffectDisposition,
     Provider,
     ProviderInvocationError,
-    ProviderMessage,
     ProviderRequest,
     ProviderResult,
 )
@@ -29,7 +28,6 @@ from .stub_provider import StubProvider
 
 _ADAPTER_STATE_SCHEMA: Final = "dspx-dspy-typed-lm-state-v1"
 _ADAPTER_CLASS_PATH: Final = "dspx.dspy_typed_lm.DSPyTypedLMAdapter"
-_ALLOWED_ROLES: Final = frozenset({"system", "developer", "user", "assistant"})
 
 
 class _ProviderResultFailure(Exception):
@@ -43,8 +41,35 @@ class _ProviderResultFailure(Exception):
 class DSPxLM15Engine:
     """Sync DSPy 3.5 lm15 Engine delegating to one DSPyTypedLMAdapter."""
 
+    supports_response_schema: bool = False
+
     def __init__(self, adapter: DSPyTypedLMAdapter) -> None:
         self._adapter = adapter
+
+    @property
+    def supports_function_calling(self) -> bool:
+        return self._adapter.enable_tools
+
+    @property
+    def supports_reasoning(self) -> bool:
+        return self._adapter.enable_reasoning
+
+    @property
+    def supported_params(self) -> frozenset[str]:
+        params: set[str] = set()
+        if self._adapter.enable_tools:
+            params.update({"tools", "tool_choice", "parallel_tool_calls"})
+        if self._adapter.enable_reasoning:
+            params.add("reasoning_effort")
+        return frozenset(params)
+
+    @property
+    def supported_tool_result_media(self) -> frozenset[str]:
+        return (
+            frozenset({"image"})
+            if self._adapter.enable_tools and self._adapter.enable_multimodal
+            else frozenset()
+        )
 
     def complete(self, request: LMRequest) -> LMResponse:
         return self._adapter.forward(request)
@@ -69,9 +94,40 @@ class DSPyTypedLMAdapter(BaseLM):
         *,
         cache: bool = True,
         callbacks: list[Any] | None = None,
+        enable_tools: bool | None = None,
+        enable_reasoning: bool | None = None,
+        enable_multimodal: bool | None = None,
     ) -> None:
         if not isinstance(provider.model, str) or not provider.model.strip():
             raise ValueError("provider model must be a non-empty string")
+        has_image_session = getattr(provider, "image_session", None) is not None
+        self.enable_tools = (
+            False
+            if has_image_session
+            else (True if enable_tools is None else bool(enable_tools))
+        )
+        default_multimodal = (
+            not has_image_session and type(provider) is not StubProvider
+        )
+        self.enable_multimodal = (
+            False
+            if has_image_session
+            else (
+                default_multimodal
+                if enable_multimodal is None
+                else bool(enable_multimodal)
+            )
+        )
+        default_reasoning = bool(getattr(provider, "supports_native_reasoning", False))
+        self.enable_reasoning = (
+            False
+            if has_image_session
+            else (
+                default_reasoning
+                if enable_reasoning is None
+                else bool(enable_reasoning)
+            )
+        )
         super().__init__(
             model=provider.model,
             model_type="text",
@@ -294,6 +350,9 @@ class DSPyTypedLMAdapter(BaseLM):
             copied_provider,
             cache=new_cache,
             callbacks=list(self.callbacks) if self.callbacks else None,
+            enable_tools=self.enable_tools,
+            enable_reasoning=self.enable_reasoning,
+            enable_multimodal=self.enable_multimodal,
         )
 
     def _latch_indeterminate(self) -> None:
@@ -311,76 +370,15 @@ class DSPyTypedLMAdapter(BaseLM):
             )
 
     def _provider_request(self, request: LMRequest) -> ProviderRequest:
-        issues: list[str] = []
-        if request.model != self.model:
-            issues.append("model")
-        if request.tools:
-            issues.append("tools")
-        config = request.config
-        non_default_config = (
-            config.temperature,
-            config.max_tokens,
-            config.top_p,
-            config.top_k,
-            config.response_format,
-            config.tool_choice,
-            config.reasoning,
-            config.cache,
-            config.seed,
-            config.frequency_penalty,
-            config.presence_penalty,
-            config.service_tier,
-            config.user_id,
-            config.store,
-            config.logprobs,
-            config.probabilities,
-            config.extensions,
+        provider_request, _ = lm15_request_to_provider(
+            request,
+            expected_model=self.model,
+            provider_name=type(self.provider).__name__,
+            allow_tools=self.enable_tools,
+            allow_reasoning=self.enable_reasoning,
+            allow_multimodal=self.enable_multimodal,
         )
-        if any(value is not None for value in non_default_config) or bool(config.stop):
-            issues.append("generation_config")
-
-        messages: list[ProviderMessage] = []
-        if request.system is not None:
-            if isinstance(request.system, str):
-                messages.append(ProviderMessage(role="system", text=request.system))
-            elif isinstance(request.system, tuple):
-                sys_parts: list[str] = []
-                for part in request.system:
-                    if not isinstance(part, LMTextPart):
-                        issues.append(
-                            f"system_part:{getattr(part, 'type', type(part).__name__)}"
-                        )
-                        continue
-                    sys_parts.append(part.text)
-                messages.append(ProviderMessage(role="system", text="".join(sys_parts)))
-            else:
-                issues.append("system_prompt")
-
-        for message in request.messages:
-            if message.role not in _ALLOWED_ROLES:
-                issues.append(f"message_role:{message.role}")
-            if not message.parts:
-                issues.append("empty_message_parts")
-                continue
-            text_parts: list[str] = []
-            for part in message.parts:
-                if not isinstance(part, LMTextPart):
-                    issues.append(
-                        f"message_part:{getattr(part, 'type', type(part).__name__)}"
-                    )
-                    continue
-                text_parts.append(part.text)
-            role = "system" if message.role == "developer" else message.role
-            messages.append(ProviderMessage(role=role, text="".join(text_parts)))
-
-        if issues:
-            unique_issues = list(dict.fromkeys(issues))
-            raise LMUnsupportedFeatureError(
-                "DSPx typed provider request contains unsupported features",
-                feature=",".join(unique_issues),
-                provider=type(self.provider).__name__,
-            )
-        return ProviderRequest(model=self.model, messages=tuple(messages))
+        return provider_request
 
     def _typed_response(self, result: ProviderResult) -> LMResponse:
         from .image_effects import typed_provider_response

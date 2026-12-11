@@ -14,7 +14,6 @@ from dspy.lm15 import (
     Message as LMMessage,
     Request as LMRequest,
     Response as LMResponse,
-    TextPart as LMTextPart,
     Usage as LMUsage,
 )
 
@@ -46,8 +45,9 @@ if TYPE_CHECKING:
 def typed_provider_response(
     lm: DSPyTypedLMAdapter, result: ProviderResult
 ) -> LMResponse:
-    """Common unchanged typed-finalization checks for image and historical text."""
+    """Common unchanged typed-finalization checks for image and rich lm15 text/tool/reasoning."""
     from .dspy_typed_lm import _ProviderResultFailure
+    from .lm15_translation import build_lm15_response_parts
     from .openai_compatible_provider import OpenAICompatibleProvider
     from .stub_provider import StubProvider
 
@@ -64,6 +64,7 @@ def typed_provider_response(
     provider_data = dict(result.provider_data)
     usage_data = dict(result.usage)
     keys = {"input_tokens", "output_tokens", "total_tokens"}
+    opt_keys = keys | {"reasoning_tokens"}
     if type(lm.provider) is StubProvider:
         if provider_data != {"provider_kind": "stub"}:
             raise ValueError("provider data is not in the stub allowlist")
@@ -75,7 +76,8 @@ def typed_provider_response(
         if provider_data != {"provider_kind": "openai-compatible"}:
             raise ValueError("provider data is not in the HTTP provider allowlist")
         if usage_data and (
-            set(usage_data) != keys
+            not keys <= set(usage_data)
+            or not set(usage_data) <= opt_keys
             or any(
                 not isinstance(value, int) or isinstance(value, bool) or value < 0
                 for value in usage_data.values()
@@ -84,16 +86,18 @@ def typed_provider_response(
             raise ValueError("provider usage is incomplete or invalid")
     else:
         raise ValueError("provider result is not from an allowlisted provider")
+    parts, finish_reason, _ = build_lm15_response_parts(result)
     provider_data["effect_disposition"] = result.effect_disposition.value
     return LMResponse(
         id=None,
         model=lm.model,
-        message=LMMessage(role="assistant", parts=(LMTextPart(text=result.text),)),
-        finish_reason="stop",
+        message=LMMessage(role="assistant", parts=parts),
+        finish_reason=finish_reason,
         usage=LMUsage(
             input_tokens=usage_data.get("input_tokens"),
             output_tokens=usage_data.get("output_tokens"),
             total_tokens=usage_data.get("total_tokens"),
+            reasoning_tokens=usage_data.get("reasoning_tokens"),
         ),
         provider_data=provider_data,
     )

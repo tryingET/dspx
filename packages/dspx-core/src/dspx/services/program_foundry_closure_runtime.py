@@ -17,6 +17,18 @@ else:
     from program_foundry_closure_io import Rejected, closed, equal, require  # ty: ignore[unresolved-import]
 
 PROGRAM_ORACLE_EVIDENCE_SCHEMA = "program-oracle-evidence-v1"
+_OK_RUNTIME_STATUSES = {
+    "executed",
+    "executed_quality_passed",
+    "executed_valid_review_only",
+}
+_ORACLE_NON_AUTHORITY_KEYS = (
+    "oracle_ranking",
+    "oracle_pruning",
+    "oracle_promotion",
+    "governance_authority",
+    "external_mutation",
+)
 
 
 def model_name(value: object) -> None:
@@ -65,19 +77,56 @@ def provider(value: dict) -> dict:
     model_name(model)
     equal(metadata["model_type"], "text")
     equal(metadata["typed_contract"], "typed_lm")
-    equal(
-        metadata["capabilities"],
-        {
-            "supports_tools": False,
-            "code_exec": False,
-            "json_mode": False,
-            "multi_turn": True,
-            "structured_output_format": "none",
-            "supports_vision": False,
-            "supports_audio": False,
-        },
-        "runtime_provider_capabilities",
-    )
+    raw_caps = metadata["capabilities"]
+    require(isinstance(raw_caps, dict), "runtime_provider_capabilities")
+    rich_cap_keys = {
+        "supports_tools",
+        "code_exec",
+        "json_mode",
+        "multi_turn",
+        "structured_output_format",
+        "supports_vision",
+        "supports_audio",
+        "supports_documents",
+        "supports_reasoning",
+    }
+    legacy_cap_keys = {
+        "supports_tools",
+        "code_exec",
+        "json_mode",
+        "multi_turn",
+        "structured_output_format",
+        "supports_vision",
+        "supports_audio",
+    }
+    if set(raw_caps) == rich_cap_keys:
+        caps = closed(raw_caps, rich_cap_keys, "runtime_provider_capabilities")
+        equal(caps["code_exec"], False, "runtime_provider_capabilities")
+        equal(caps["json_mode"], False, "runtime_provider_capabilities")
+        equal(caps["multi_turn"], True, "runtime_provider_capabilities")
+        equal(caps["structured_output_format"], "xml", "runtime_provider_capabilities")
+        require(
+            all(
+                type(caps[flag]) is bool
+                for flag in (
+                    "supports_tools",
+                    "supports_vision",
+                    "supports_audio",
+                    "supports_documents",
+                    "supports_reasoning",
+                )
+            ),
+            "runtime_provider_capabilities",
+        )
+    else:
+        caps = closed(raw_caps, legacy_cap_keys, "runtime_provider_capabilities")
+        equal(caps["supports_tools"], False, "runtime_provider_capabilities")
+        equal(caps["code_exec"], False, "runtime_provider_capabilities")
+        equal(caps["json_mode"], False, "runtime_provider_capabilities")
+        equal(caps["multi_turn"], True, "runtime_provider_capabilities")
+        equal(caps["structured_output_format"], "none", "runtime_provider_capabilities")
+        equal(caps["supports_vision"], False, "runtime_provider_capabilities")
+        equal(caps["supports_audio"], False, "runtime_provider_capabilities")
     runtime = closed(
         metadata["runtime"], {"provider_kind", "base_endpoint", "effective_timeout"}
     )
@@ -264,12 +313,7 @@ def _oracle_evidence(
     )
     status = str(summary.get("status") or "unknown")
     failure_modes: list[dict[str, Any]] = []
-    if status not in {
-        "executed",
-        "executed_quality_passed",
-        "executed_valid_review_only",
-        "passed",
-    }:
+    if status not in _OK_RUNTIME_STATUSES | {"passed"}:
         failure_modes.append(
             {
                 "index": 0,
@@ -351,13 +395,7 @@ def _oracle_evidence(
         "schema_version": PROGRAM_ORACLE_EVIDENCE_SCHEMA,
         "evidence_kind": "program_execution_episode",
         "authority": "oracle_readability_only_non_authoritative",
-        "non_authority": {
-            "oracle_ranking": False,
-            "oracle_pruning": False,
-            "oracle_promotion": False,
-            "governance_authority": False,
-            "external_mutation": False,
-        },
+        "non_authority": dict.fromkeys(_ORACLE_NON_AUTHORITY_KEYS, False),
         "identity": identity,
         "intent": {
             "name": intent.get("name") or behavior_results.get("intent_name"),

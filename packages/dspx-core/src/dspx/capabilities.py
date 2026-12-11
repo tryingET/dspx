@@ -44,10 +44,17 @@ class ProviderCapabilities(BaseModel):
         "Used by template adapter for parse_mode auto-selection.",
     )
 
-    # Future capability extensions (optional, maintain backward compatibility)
+    # Rich lm15 capability extensions
     supports_vision: bool = Field(
         default=False, description="Whether provider can process images"
     )
     supports_audio: bool = Field(
         default=False, description="Whether provider can process audio"
+    )
+    supports_documents: bool = Field(
+        default=False, description="Whether provider can process inline document parts"
+    )
+    supports_reasoning: bool = Field(
+        default=False,
+        description="Whether provider advertises native reasoning (ThinkingPart / reasoning_effort)",
     )

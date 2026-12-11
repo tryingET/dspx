@@ -62,6 +62,7 @@ if TYPE_CHECKING or _TYPED_LM_AVAILABLE:
     from dspy import BaseLM
     from dspy.lm15 import (
         AudioPart as LMAudioPart,
+        BuiltinTool as LMBuiltinTool,
         CacheConfig as LMCacheConfig,
         Config as LMConfig,
         DocumentPart as LMDocumentPart,
@@ -85,7 +86,9 @@ else:
             del args, kwargs
 
     BaseLM = BaseCallback = LMConfig = LMMessage = LMTextPart = _Unavailable
-    LMAudioPart = LMCacheConfig = LMDocumentPart = LMImagePart = _Unavailable
+    LMAudioPart = LMBuiltinTool = LMCacheConfig = LMDocumentPart = LMImagePart = (
+        _Unavailable
+    )
     LMToolCallPart = LMToolSpec = _Unavailable
     LMRequest = LMResponse = DSPxLM15Engine = DSPyTypedLMAdapter = _Unavailable
     LMTransportError = LMUnsupportedFeatureError = Exception
@@ -180,7 +183,8 @@ def test_ordinary_dspy_call_converts_only_at_the_public_dspy_boundary() -> None:
 @pytest.mark.parametrize(
     "request_kind,feature",
     [
-        ("tools", "tools"),
+        ("tools_disabled", "tools"),
+        ("builtin_tool", "tool_type:builtin"),
         ("config", "generation_config"),
     ],
 )
@@ -189,12 +193,16 @@ def test_unsupported_typed_features_reject_before_provider_effect(
     feature: str,
 ) -> None:
     provider = StubProvider()
-    lm = DSPyTypedLMAdapter(provider)
-    request = (
-        _request(tools=(LMToolSpec(name="forbidden"),))
-        if request_kind == "tools"
-        else _request(config=LMConfig(temperature=0.2))
+    lm = DSPyTypedLMAdapter(
+        provider,
+        enable_tools=(request_kind != "tools_disabled"),
     )
+    if request_kind == "tools_disabled":
+        request = _request(tools=(LMToolSpec(name="forbidden"),))
+    elif request_kind == "builtin_tool":
+        request = _request(tools=(LMBuiltinTool(name="web_search"),))
+    else:
+        request = _request(config=LMConfig(temperature=0.2))
 
     with pytest.raises(_UNSUPPORTED_ERRORS) as exc_info:
         lm(request=request)
@@ -471,7 +479,7 @@ def test_callbacks_wrap_success_and_pre_effect_rejection_but_are_not_receipts() 
 
     lm(request=_request())
     with pytest.raises(_UNSUPPORTED_ERRORS):
-        lm(request=_request(tools=(LMToolSpec(name="unsupported"),)))
+        lm(request=_request(config=LMConfig(temperature=0.2)))
 
     assert [event[0] for event in callback.events] == ["start", "end", "start", "end"]
     assert callback.events[1][1] is None

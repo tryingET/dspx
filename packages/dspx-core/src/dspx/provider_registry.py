@@ -37,12 +37,25 @@ SOMA_DEFAULT_MODEL: Final = "baseline-text"
 
 _STUB_CAPABILITIES: Final = ProviderCapabilities(
     code_exec=False,
-    supports_tools=False,
+    supports_tools=True,
     json_mode=False,
     multi_turn=True,
-    structured_output_format="none",
+    structured_output_format="xml",
     supports_vision=False,
     supports_audio=False,
+    supports_documents=False,
+    supports_reasoning=False,
+)
+_OPENAI_COMPAT_CAPABILITIES: Final = ProviderCapabilities(
+    code_exec=False,
+    supports_tools=True,
+    json_mode=False,
+    multi_turn=True,
+    structured_output_format="xml",
+    supports_vision=True,
+    supports_audio=True,
+    supports_documents=True,
+    supports_reasoning=False,
 )
 
 
@@ -68,6 +81,9 @@ def create(
     model: str | None = None,
     base_url: str | None = None,
     timeout: float = 30.0,
+    enable_tools: bool = True,
+    enable_reasoning: bool = False,
+    enable_multimodal: bool | None = None,
 ) -> DSPyTypedLMAdapter:
     """Create one compiled-in provider; arbitrary registration is unsupported."""
 
@@ -79,7 +95,13 @@ def create(
             raise ValueError(f"stub provider model must be {_STUB_MODEL!r}")
         if base_url is not None or timeout != 30.0:
             raise ValueError("stub provider does not accept HTTP configuration")
-        return DSPyTypedLMAdapter(StubProvider(model=_STUB_MODEL), cache=False)
+        return DSPyTypedLMAdapter(
+            StubProvider(model=_STUB_MODEL, supports_reasoning=enable_reasoning),
+            cache=False,
+            enable_tools=enable_tools,
+            enable_reasoning=enable_reasoning,
+            enable_multimodal=enable_multimodal,
+        )
     if normalized == "openai-compatible":
         if model is None or base_url is None:
             raise ValueError("openai-compatible requires explicit model and base_url")
@@ -88,8 +110,12 @@ def create(
                 base_url=base_url,
                 model=model,
                 timeout=timeout,
+                supports_reasoning=enable_reasoning,
             ),
             cache=False,
+            enable_tools=enable_tools,
+            enable_reasoning=enable_reasoning,
+            enable_multimodal=enable_multimodal,
         )
     _raise_unsupported_or_unknown(normalized)
 
@@ -99,6 +125,9 @@ def create_soma(
     model: str | None = None,
     base_url: str | None = None,
     timeout: float = 30.0,
+    enable_tools: bool = True,
+    enable_reasoning: bool = False,
+    enable_multimodal: bool | None = None,
 ) -> DSPyTypedLMAdapter:
     """Create the standard workstation Soma loopback OpenAI-compatible provider."""
 
@@ -107,6 +136,9 @@ def create_soma(
         model=SOMA_DEFAULT_MODEL if model is None else model,
         base_url=SOMA_DEFAULT_BASE_URL if base_url is None else base_url,
         timeout=timeout,
+        enable_tools=enable_tools,
+        enable_reasoning=enable_reasoning,
+        enable_multimodal=enable_multimodal,
     )
 
 
@@ -116,15 +148,28 @@ def create_configured(
     model: str | None = None,
     base_url: str | None = None,
     timeout: float | None = None,
+    enable_tools: bool = True,
+    enable_reasoning: bool | None = None,
+    enable_multimodal: bool | None = None,
 ) -> DSPyTypedLMAdapter:
     """Create an explicitly named provider from canonical secret-free configuration."""
 
     normalized = _validated_name(name)
     check_provider_allowed(normalized)
+    reasoning_enabled = (
+        os.getenv("DSPX_ENABLE_REASONING", "").strip().lower() in {"1", "true", "yes"}
+        if enable_reasoning is None
+        else bool(enable_reasoning)
+    )
     if normalized == "stub":
         if model is not None or base_url is not None or timeout is not None:
             raise ValueError("stub provider does not accept HTTP configuration")
-        return create("stub")
+        return create(
+            "stub",
+            enable_tools=enable_tools,
+            enable_reasoning=reasoning_enabled,
+            enable_multimodal=enable_multimodal,
+        )
     if normalized != "openai-compatible":
         _raise_unsupported_or_unknown(normalized)
     if os.getenv("DSPX_OPENAI_COMPAT_API_KEY") is not None:
@@ -145,6 +190,9 @@ def create_configured(
         model=selected_model,
         base_url=selected_base_url,
         timeout=selected_timeout,
+        enable_tools=enable_tools,
+        enable_reasoning=reasoning_enabled,
+        enable_multimodal=enable_multimodal,
     )
 
 
@@ -155,6 +203,9 @@ def create_from_env(
     model: str | None = None,
     base_url: str | None = None,
     timeout: float | None = None,
+    enable_tools: bool = True,
+    enable_reasoning: bool | None = None,
+    enable_multimodal: bool | None = None,
 ) -> DSPyTypedLMAdapter:
     """Resolve an explicit provider selection without live-provider fallback."""
 
@@ -176,23 +227,40 @@ def create_from_env(
             model=model,
             base_url=base_url,
             timeout=timeout,
+            enable_tools=enable_tools,
+            enable_reasoning=enable_reasoning,
+            enable_multimodal=enable_multimodal,
         )
     if normalized != "stub":
         _raise_unsupported_or_unknown(normalized)
     if model is not None or base_url is not None or timeout is not None:
         raise ValueError("stub provider does not accept HTTP configuration")
     fixture_text = _explicit_replay_fixture_text()
+    reasoning_enabled = (
+        os.getenv("DSPX_ENABLE_REASONING", "").strip().lower() in {"1", "true", "yes"}
+        if enable_reasoning is None
+        else bool(enable_reasoning)
+    )
     return DSPyTypedLMAdapter(
-        StubProvider(model=_STUB_MODEL, explicit_response_text=fixture_text),
+        StubProvider(
+            model=_STUB_MODEL,
+            explicit_response_text=fixture_text,
+            supports_reasoning=reasoning_enabled,
+        ),
         cache=False,
+        enable_tools=enable_tools,
+        enable_reasoning=reasoning_enabled,
+        enable_multimodal=enable_multimodal,
     )
 
 
 def capabilities(name: str) -> ProviderCapabilities:
     normalized = _validated_name(name)
     check_provider_allowed(normalized)
-    if normalized in {"stub", "openai-compatible"}:
+    if normalized == "stub":
         return _STUB_CAPABILITIES
+    if normalized == "openai-compatible":
+        return _OPENAI_COMPAT_CAPABILITIES
     _raise_unsupported_or_unknown(normalized)
 
 

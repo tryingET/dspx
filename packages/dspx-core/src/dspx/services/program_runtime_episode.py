@@ -816,77 +816,14 @@ def _prediction_mapping(prediction: object) -> dict[str, object]:
     return {}
 
 
-_PROGRAM_RUNTIME_ADAPTER_TYPES: tuple[type[Any], type[Any]] | None = None
 _RUNTIME_INSTALLED_ADAPTERS: weakref.WeakSet[Any] = weakref.WeakSet()
 
 
-def _reasoning_alias_signature(signature: Any) -> tuple[Any, dict[str, str]]:
-    """Map DSPy 3.5's fallback wire field (e.g. plan) back to its declared reasoning name."""
-    aliases = {
-        name: str(orig)
-        for name, field in signature.output_fields.items()
-        if (orig := (field.json_schema_extra or {}).get("__dspy_reasoning_field"))
-        and orig != name
-        and orig not in signature.fields
-    }
-    if not aliases:
-        return signature, {}
-    import dspy
-
-    remapped = {aliases.get(k, k): v for k, v in signature.fields.items()}
-    return cast(Any, dspy.Signature)(remapped, signature.instructions), aliases
-
-
-def _parse_with_reasoning_alias(
-    base_cls: type[Any], adapter: Any, signature: Any, completion: str
-) -> dict[str, Any]:
-    """Parse with the DSPy 3.5 wire signature first, falling back to legacy reasoning keys."""
-    from dspy.utils.exceptions import AdapterParseError
-
-    raw_parse = getattr(base_cls.parse, "__wrapped__", base_cls.parse)
-    try:
-        return cast(dict[str, Any], raw_parse(adapter, signature, completion))
-    except AdapterParseError as first_error:
-        alias_sig, aliases = _reasoning_alias_signature(signature)
-        if not aliases:
-            raise
-        try:
-            parsed = cast(dict[str, Any], raw_parse(adapter, alias_sig, completion))
-        except AdapterParseError:
-            raise first_error from None
-        reverse = {orig: name for name, orig in aliases.items()}
-        return {reverse.get(k, k): v for k, v in parsed.items()}
-
-
 def default_program_runtime_adapter() -> Any:
-    """Return DSPx's ChatAdapter-first runtime adapter with DSPy 3.5 reasoning compatibility."""
-    global _PROGRAM_RUNTIME_ADAPTER_TYPES
-    if _PROGRAM_RUNTIME_ADAPTER_TYPES is None:
-        import dspy
+    """Return DSPx's canonical DSPy 3.5 XMLAdapter-first runtime adapter."""
+    from dspx.dspy_adapter import default_dspy_adapter
 
-        class _ProgramRuntimeJSONAdapter(dspy.JSONAdapter):
-            def parse(self, signature: Any, completion: str) -> dict[str, Any]:
-                return _parse_with_reasoning_alias(
-                    dspy.JSONAdapter, self, signature, completion
-                )
-
-        class _ProgramRuntimeChatAdapter(dspy.ChatAdapter):
-            def _make_json_adapter_fallback(self) -> Any:
-                return _ProgramRuntimeJSONAdapter(
-                    use_native_function_calling=self.use_native_function_calling,
-                    parallel_tool_calls=self.parallel_tool_calls,
-                )
-
-            def parse(self, signature: Any, completion: str) -> dict[str, Any]:
-                return _parse_with_reasoning_alias(
-                    dspy.ChatAdapter, self, signature, completion
-                )
-
-        _PROGRAM_RUNTIME_ADAPTER_TYPES = (
-            _ProgramRuntimeChatAdapter,
-            _ProgramRuntimeJSONAdapter,
-        )
-    return _PROGRAM_RUNTIME_ADAPTER_TYPES[0]()
+    return default_dspy_adapter()
 
 
 def _is_descriptor_bound(path: Path) -> bool:
@@ -955,6 +892,18 @@ def _provider_effect_evidence(lm: object | None) -> dict[str, object]:
     if type(adapter) is not DSPyTypedLMAdapter:
         raise TypeError("provider adapter has an invalid type")
     return provider_effect_evidence_from_instance(adapter)
+
+
+def _provider_lm15_evidence(lm: object | None) -> dict[str, object]:
+    if lm is None:
+        raise ValueError("provider adapter is unavailable")
+    from dspx.dspy_typed_lm import DSPyTypedLMAdapter
+    from dspx.provider_runtime import provider_lm15_evidence_from_instance
+
+    adapter = cast(DSPyTypedLMAdapter, lm)
+    if type(adapter) is not DSPyTypedLMAdapter:
+        raise TypeError("provider adapter has an invalid type")
+    return provider_lm15_evidence_from_instance(adapter)
 
 
 def _close_runtime_provider(lm: object | None, previous_lm: object | None) -> None:
@@ -1455,15 +1404,60 @@ def _validate_provider_evidence(value: object) -> dict[str, Any]:
         or metadata.get("typed_contract") != "typed_lm"
     ):
         raise ValueError("provider typed metadata is invalid")
-    if metadata.get("capabilities") != {
-        "supports_tools": False,
-        "code_exec": False,
-        "json_mode": False,
-        "multi_turn": True,
-        "structured_output_format": "none",
-        "supports_vision": False,
-        "supports_audio": False,
-    }:
+    capabilities = metadata.get("capabilities")
+    if not isinstance(capabilities, Mapping):
+        raise ValueError("provider capabilities metadata is invalid")
+    rich_cap_keys = {
+        "supports_tools",
+        "code_exec",
+        "json_mode",
+        "multi_turn",
+        "structured_output_format",
+        "supports_vision",
+        "supports_audio",
+        "supports_documents",
+        "supports_reasoning",
+    }
+    legacy_cap_keys = {
+        "supports_tools",
+        "code_exec",
+        "json_mode",
+        "multi_turn",
+        "structured_output_format",
+        "supports_vision",
+        "supports_audio",
+    }
+    cap_keys = set(capabilities)
+    if cap_keys == rich_cap_keys:
+        if (
+            capabilities.get("code_exec") is not False
+            or capabilities.get("json_mode") is not False
+            or capabilities.get("multi_turn") is not True
+            or capabilities.get("structured_output_format") != "xml"
+            or any(
+                type(capabilities.get(flag)) is not bool
+                for flag in (
+                    "supports_tools",
+                    "supports_vision",
+                    "supports_audio",
+                    "supports_documents",
+                    "supports_reasoning",
+                )
+            )
+        ):
+            raise ValueError("provider capabilities metadata is invalid")
+    elif cap_keys == legacy_cap_keys:
+        if (
+            capabilities.get("supports_tools") is not False
+            or capabilities.get("code_exec") is not False
+            or capabilities.get("json_mode") is not False
+            or capabilities.get("multi_turn") is not True
+            or capabilities.get("structured_output_format") != "none"
+            or capabilities.get("supports_vision") is not False
+            or capabilities.get("supports_audio") is not False
+        ):
+            raise ValueError("provider capabilities metadata is invalid")
+    else:
         raise ValueError("provider capabilities metadata is invalid")
 
     from dspx.openai_compatible_provider import _validated_model
@@ -2185,9 +2179,11 @@ def run_program_runtime_episode(
             error["code"] = error_code
         notes.append(sanitized_error)
 
+    lm15_context: dict[str, Any] | None = None
     if provider.get("status") == "configured":
         try:
             provider["effect_evidence"] = _provider_effect_evidence(provider_adapter)
+            lm15_context = _provider_lm15_evidence(provider_adapter)
         finally:
             _close_runtime_provider(provider_adapter, previous_lm)
     execution_status = status
@@ -2372,6 +2368,7 @@ def run_program_runtime_episode(
             "evidence_only": True,
         },
         outcome="success" if status in _OK_RUNTIME_STATUSES else "failure",
+        lm15_context=lm15_context,
     )
     if not descriptor_bound_root:
         runtime_receipt_path = write_run_receipt(runtime_episode_path, receipt)
