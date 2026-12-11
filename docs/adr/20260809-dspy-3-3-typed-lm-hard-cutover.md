@@ -9,9 +9,9 @@ type: "decision"
 
 ## Status
 
-Accepted by Decision 118.
+**Superseded by Decision 204** (originally accepted by Decision 118; superseded 2026-12-11 via AK governance receipt `28392`).
 
-Proposed amendment/supersession draft (pending operator decision gate in AK10177; Decision 118 remains `accepted` until superseded in AK): [`20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md`](20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md) and [`../project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md`](../project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md).
+Successor ADR & RFC: [`20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md`](20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md) and [`../project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md`](../project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md).
 
 Accepted RFC: `../project/2026-08-09-dspy-3-3-typed-lm-hard-cutover-rfc.md`
 

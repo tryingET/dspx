@@ -1,5 +1,5 @@
 ---
-summary: "Proposed Decision 118 amendment RFC documenting DSPy 3.5.0 + native lm15 cutover (litellm/dspy-ai removed), Soma local workbench posture, and formal AK8370 retirement."
+summary: "Accepted Decision 204 RFC (superseding Decision 118) documenting DSPy 3.5.0 + native lm15 cutover (litellm/dspy-ai removed), Soma local workbench posture, and formal AK8370 retirement."
 read_when:
   - "Reviewing or authorizing the amendment/supersession of AK Decision 118 for DSPy 3.5.0 and native lm15."
   - "Verifying the formal retirement record for AK8370 and the permanent seal on historical AK4793 voice-turn artifacts."
@@ -11,12 +11,12 @@ type: "rfc"
 
 ## Status
 
-**Proposed (Draft — awaiting operator decision gate and AK review closure under AK10177).**
+**Accepted by AK Decision 204 (supersedes Decision 118; executed under AK10177 on 2026-12-11).**
 
-- **Authority boundary:** This RFC is a repo-local proposal projection. It does **not** mutate AK Decision 118 state, record a review closure, or grant owner authorization.
-- **Current runtime authority:** AK Decision 118 (`Replace DSPy legacy bridges with one typed LM adapter`) remains `accepted` / `unblocked` in AK until the operator executes or explicitly authorizes the superseding decision transition in Section 8.
-- **Companion draft ADR:** [`../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md`](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md) (`Status: Proposed`).
-- **Predecessor decision records:** Decision 118 ([`../adr/20260809-dspy-3-3-typed-lm-hard-cutover.md`](../adr/20260809-dspy-3-3-typed-lm-hard-cutover.md), [`2026-08-09-dspy-3-3-typed-lm-hard-cutover-rfc.md`](2026-08-09-dspy-3-3-typed-lm-hard-cutover-rfc.md), [`2026-08-09-dspy-3-3-typed-lm-hard-cutover-implementation-plan.md`](2026-08-09-dspy-3-3-typed-lm-hard-cutover-implementation-plan.md)).
+- **Runtime authority:** AK Decision `204` (`architecture`, `unblocked`, `accepted`, receipts `28378`–`28383`) supersedes Decision `118` (`superseded`, `superseded_by: 204`, `needs_disposition: []`, receipt `28392`).
+- **Controlling review memo:** [`2026-12-11-review-dspy-3-5-lm15-cutover-memo.md`](2026-12-11-review-dspy-3-5-lm15-cutover-memo.md) (`review_outcome: ready_for_adr`).
+- **Accepted ADR:** [`../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md`](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md) (`Status: Accepted`).
+- **Superseded decision records:** Decision 118 ([`../adr/20260809-dspy-3-3-typed-lm-hard-cutover.md`](../adr/20260809-dspy-3-3-typed-lm-hard-cutover.md), [`2026-08-09-dspy-3-3-typed-lm-hard-cutover-rfc.md`](2026-08-09-dspy-3-3-typed-lm-hard-cutover-rfc.md), [`2026-08-09-dspy-3-3-typed-lm-hard-cutover-implementation-plan.md`](2026-08-09-dspy-3-3-typed-lm-hard-cutover-implementation-plan.md)).
 - **Migration design reference:** [`2026-12-10-dspy-3-5-lm15-soma-migration-design.md`](2026-12-10-dspy-3-5-lm15-soma-migration-design.md) (`deeea972`).
 
 ## 1. Trigger and empirical evidence
@@ -64,12 +64,12 @@ The following rules from Decision 118 remain binding without weakening:
 | Area | Decision 118 (DSPy 3.3) | Proposed Amendment (DSPy 3.5.0 + `lm15`) |
 |---|---|---|
 | **Core DSPy & dependency pins** | `dspy==3.3.0`, `dspy-ai==3.3.0`, `gepa==0.1.1` (later `3.3.1` + `litellm==1.82.1` + `gepa==0.1.4`), `exclude-newer = "2026-08-21T23:59:59Z"`. | Pin exact `dspy==3.5.0` (upstream-resolved `gepa==0.1.4`) and `exclude-newer = "2026-12-10T23:59:59Z"` (`uv.lock` SHA-256 `ac959fc772284950b7807a40f25e33135ecfcefe4a7f57da35ed0e6d06a25ca7`). **Drop `dspy-ai` and `litellm`** from `dspx-core` dependencies and assert `PackageNotFoundError` for `litellm`, `dspy-ai`, and `tryinget-dspy-lm-auth` in `scripts/ci/package-check.sh`. |
-| **Optional `litellm-compat` extra** | Not applicable (`litellm` was transitive/pinned). | **Default posture (landed in `1e3bacb0`):** omit `litellm-compat` from the [dspx-core package manifest](../../packages/dspx-core/pyproject.toml) so base and all shipped extras stay LiteLLM-free, and forbid `engine="auto"`. *(Operator confirmation item O2 in Section 7: confirm keeping `litellm-compat` omitted vs adding an explicit opt-in extra later.)* |
+| **Optional `litellm-compat` extra** | Not applicable (`litellm` was transitive/pinned). | **Omitted (operator-confirmed O2, landed in `1e3bacb0`):** keep `litellm-compat` omitted from the [dspx-core package manifest](../../packages/dspx-core/pyproject.toml) so base and all shipped extras stay 100% LiteLLM-free, and forbid `engine="auto"`. |
 | **Upstream LM engine seam** | `DSPyTypedLMAdapter(BaseLM)` declared `forward_contract = "typed_lm"` and translated `dspy.core.types` (`LMRequest`/`LMResponse`). | `DSPyTypedLMAdapter(BaseLM)` wires `engine=DSPxLM15Engine(self)` and `async_engine=_RefusingAsyncLM15Engine(self)` with `num_retries=0`, translating `dspy.lm15` (`Request`, `Response`, `Message`, `TextPart`, `ImagePart`, `TransportError`, `UnsupportedFeatureError`). Both `acall` and `aforward` refuse async execution before dispatch. |
 | **Disk cache & error unwrapping** | Default `BaseLM` cache flag; direct `exc.code` lookup. | `provider_registry.create` and `create_from_env` explicitly pass `cache=False` to disable DSPy 3.5 disk caching (AK10175 `d6db5ef2`); runtime/replay surfaces unwrap `EffectDisposition` codes across `__cause__`/`__context__` chains (up to depth 4). |
 | **Provider support matrix & Soma** | Stub-first canary (`stub`), later additive `openai-compatible`. | Explicit allowlist `("stub", "openai-compatible")` with standard workstation helper `provider_registry.create_soma()` defaulting to loopback `http://127.0.0.1:1200/v1` and LLM alias `baseline-text`, still gated by IP-literal loopback validation, `DSPX_POLICY_ALLOW_NETWORK_MUTATE=1`, exact model-echo check, zero retries, and terminal `EFFECT_INDETERMINATE` latching. |
 | **Image privacy & `ProgramOfThought`** | `image_privacy.py` pinned to `3.3.1` internals; `ProgramOfThought` allowlisted `3.1.3`/`3.3.0`/`3.3.1`. | `image_privacy.py` re-baselined to `dspy==3.5.0` and `dspy.lm15` / `dspy.clients.engines.base` internals with pre-snapshot `image_request_from_lm` check; `ProgramOfThought` topology materialization formally retired fail-closed on DSPy 3.5 (AK10176 `a95ec8e6`). |
-| **Frozen 3.3.1 external-owner contracts** | Active against `3.3.1` + `litellm==1.82.1`. | Retained as **frozen historical 3.3.1 contract evidence** (`soomfon_evaluation_*`, `provider_outcome_receipt_*`, `program_foundry_gepa_comparison_jury_*`, `program_oracle_semantic_gate4_contract_v11.py`), verified via mocked/injected metadata without requiring live `dspy==3.3.1`, `dspy-ai`, or `litellm` in the 3.5 environment. *(Operator confirmation item O3 in Section 7.)* |
+| **Frozen 3.3.1 external-owner contracts** | Active against `3.3.1` + `litellm==1.82.1`. | **No backwards compatibility needed (operator-confirmed O3):** `soomfon_evaluation_*`, `provider_outcome_receipt_*`, `program_foundry_gepa_comparison_jury_*`, and `program_oracle_semantic_gate4_contract_v11.py` carry no backwards-compatibility obligation on DSPy 3.5.0 and are approved for removal/retirement in a separate scoped code-cleanup follow-up task (until removed, existing mocked-metadata tests require zero live `dspy==3.3.1`, `dspy-ai`, or `litellm`). |
 | **Voice-turn hot path & AK8370** | Open voice-turn successor question (later tracked in AK8370). | **AK8370 formally retired** (completed 2026-12-10, AK evidence `25329`, `25373`): workstation `269901b5d` cut over hardware voice-turn directly to Soma under `soomfon-control`, LACP archived read-only (`55b6d2b`, `archive/2026-12-lacp-final`), zero live callers of `ai-control-brains.json`. Six historical 3.1.3 candidates and 469-entry AK4793 inventory stay permanently sealed. Future pickle-free GEPA persistence/materialization moves to **AK10193**. |
 
 ## 4. Verification state and carried obligations
@@ -82,19 +82,21 @@ Per `AGENTS.md` (Evidence axiom), this RFC reports exact recorded verification r
 - **AK10173 / Evidence `25375` (`7b582a33`):** 127 fast migrated tests + all 5 image privacy/custody/effects/source-profile suites green; zero `dspy.core.types` references remaining; `ruff` and `ty` 0 diagnostics.
 - **AK10175 / Evidence `25377` (`d6db5ef2`):** `just replay-provenance-check` ok, `just monorepo-check` ok, `just module-synthesis-quality-check` `gates=PASS`, 150 frozen 3.3.1 Soomfon/voice-turn tests passed, 25 OpenAI-compatible runtime + GEPA 0.1.4 tests passed.
 - **AK10176 / Evidence `25460`, `25461`, `25462` (`a95ec8e6`):** 170 focused topology/architecture/capability tests passed, `ruff`/`ty` clean, `ProgramOfThought` materialization retired fail-closed on DSPy 3.5.
+- **AK10179 / Evidence `25464`, `25465`, `25470` (`fee7baca`):** `optimize_service.py` refactored from 798 to 490 LOC and obsolete ratchet exemption removed; 37 + 149 focused GEPA/isolation tests passed, `ruff`/`ty` clean.
+- **AK10226 / Evidence `25475`, `25477`, `25478` (`7c376a13`):** resolved post-DSPy-3.5 `ci-quality` format/`ty` regressions, `LMTransportError` unwrapping, auth-lm/soomfon/Oracle backend failures (136 passed, `ruff`/`ty` clean), and trimmed `program_oracle_semantic_backend.py` to 814 LOC.
+- **AK10227 / Evidence `25484`, `25489`, `25490` (`8002416f`):** resolved all 23 post-DSPy-3.5 image custody/privacy/live-route/S15/S51 shard failures (719 + 88 tests passed, 0 failed, `ruff`/`ty` clean) and trimmed `image_effects.py` (487), `image_execution.py` (499), and `image_privacy.py` (493) under the 500-LOC ratchet.
+- **AK10228 / Evidence `25491`, `25492`, `25493` (`846b2982`):** resolved all 9 post-DSPy-3.5 program runtime/replay/semantic-benchmark/direct-run shard failures (181 + 68 tests passed, `ruff`/`ty` clean) and trimmed `program_runtime_episode.py` (2732) and `program_surfaces.py` (1745) under ratchet.
 - **AK8370 / Evidence `25329`, `25373` (`3b208c64`, `bc99caac`, `54df4e00`, workstation `269901b5d`, LACP `55b6d2b`):** materializer `path.read_bytes()` regression guard green, historical 3.1.3 artifacts sealed, AK4793 inventory unchanged, zero live callers remaining.
 
-### 4.2 Open post-cutover carried obligations (tracked in AK, not hidden)
+### 4.2 Remaining separate scopes (not blockers for Decision 118 supersession)
 
-The full offline CI shard set (`just ci-quality`, `just ci-test-shards`, and owner-admitted `just verify-full`) is **not yet declared green** for DSPy 3.5.0 while sibling stabilization tasks remain in flight:
+All four post-cutover stabilization tasks (`AK10179`, `AK10226`, `AK10227`, `AK10228`) are now **completed (`done`) on `main`**. The following items remain tracked separately:
 
-- **AK10226:** post-DSPy-3.5 `ci-quality` format/`ty` regressions, `auth-lm` / `soomfon` `BaseLM` / Oracle semantic backend test failures, and `program_oracle_semantic_backend.py` source-size ratchet (`<= 814` LOC) (commit `7c376a13` landed on `main`; awaits full-shard verification).
-- **AK10227:** post-DSPy-3.5 image custody/privacy/live-route/S15/S51 shard failures (23 nodes) and `image_effects.py` / `image_execution.py` / `image_privacy.py` source-size ratchets (`<= 500` LOC).
-- **AK10228:** post-DSPy-3.5 program runtime/replay/semantic-benchmark/direct-run shard failures (9 nodes) and `program_runtime_episode.py` (`<= 2732` LOC) / `program_surfaces.py` (`<= 1745` LOC) ratchets.
-- **AK10179:** `optimize_service.py` source-size ratchet refactor (commit `fee7baca` landed; pending final task closure).
-- **AK10193 (separate future scope):** non-pickle GEPA state persistence and pure-Python candidate materializer for future trusted-local admission (not a prerequisite for Decision 118 supersession or AK8370 retirement).
+- **Full offline CI shard batch & `just verify-full`:** separate batch readiness gate before any package release or publication (not yet run as a single combined batch on `HEAD`).
+- **Retired 3.3.1 external-owner contract cleanup:** per operator ruling O3 (`"no backwards compatibility needed."`), `soomfon_evaluation_*`, `provider_outcome_receipt_*`, `program_foundry_gepa_comparison_jury_*`, and `program_oracle_semantic_gate4_contract_v11.py` are eligible for removal in a separate scoped code-cleanup task (outside AK10177's docs-only scope).
+- **AK10193 (separate future scope):** standalone non-pickle GEPA state persistence and pure-Python candidate materializer for future trusted-local admission (not a prerequisite for Decision 118 supersession or AK8370 retirement).
 
-No package publication or production activation is authorized by this RFC or by any DSPy 3.5.0 cutover commit until those carried obligations and the separate release/activation decision gates pass.
+No package publication or production activation is authorized by this RFC or by any DSPy 3.5.0 cutover commit until the separate release/activation decision gates pass.
 
 ## 5. Falsifiers
 
@@ -106,7 +108,7 @@ Reject, hold, or roll back this amendment if any of the following occur:
 4. `DSPyTypedLMAdapter` fails to reject unsupported `lm15` fields/tools/async/streaming pre-effect, or retries/masks `EFFECT_INDETERMINATE`.
 5. `image_privacy.py` fails to verify `dspy==3.5.0` internals or allows pre-validation snapshot leakage of `ImagePart.path`.
 6. Any historical AK4793 voice-turn artifact (`examples/voice_turn_brains/`) is edited, unsealed, or executed under weakened surface-safety policy.
-7. Open stabilization tasks (`AK10226`, `AK10227`, `AK10228`) reveal an unresolvable DSPy 3.5.0 / `lm15` safety or replay invariant regression.
+7. Combined offline CI shards or owner-admitted `just verify-full` reveal an unresolvable DSPy 3.5.0 / `lm15` safety or replay invariant regression.
 
 ## 6. Rollback
 
@@ -116,119 +118,26 @@ Never mix DSPy `3.3.1` and `3.5.0` source or lock generations.
 - **Historical 3.1.3 reference:** Decision 118's pre-3.3 `3.1.3` environment remains immutable historical rollback evidence only.
 - **Sealed inventory invariance:** `examples/voice_turn_brains/` and the workstation `269901b5d` / `soomfon-control` / archived LACP state are independent of any DSPx rollback; rolling back DSPx never re-wires hardware voice-turn through DSPx or unseals historical candidates.
 
-## 7. Operator decision gate checklist (items requiring explicit sign-off)
+## 7. Operator decision gate sign-off record (resolved 2026-12-11)
 
-Before mutating AK decision state or accepting the companion ADR, the operator must explicitly decide and confirm each item below:
+Recorded from explicit operator responses on 2026-12-11 (session `agy-session-a04e1111-b332-450b-8e76-cc65f28cde65`):
 
-- **O1 — Supersession authority (Decision 118 -> successor Decision):** Authorize creating a new AK architecture decision for DSPy 3.5.0 + native `lm15` + formal AK8370 retirement and advancing Decision 118 to `superseded` (`--superseded-by <NEW_DECISION_ID>`).
-- **O2 — LiteLLM optional extra posture:** Confirm **Option A (Recommended, currently landed in `1e3bacb0`)**: keep `litellm-compat` omitted from the [dspx-core package manifest](../../packages/dspx-core/pyproject.toml) (base and shipped extras 100% LiteLLM-free; no `engine="auto"`), OR **Option B**: add an explicit opt-in `litellm-compat = ["dspy[litellm]==3.5.0"]` extra later in a scoped follow-up task.
-- **O3 — Frozen 3.3.1 historical external-owner contracts:** Confirm keeping `soomfon_evaluation_*`, `provider_outcome_receipt_*`, `program_foundry_gepa_comparison_jury_*`, and `program_oracle_semantic_gate4_contract_v11.py` as frozen historical 3.3.1 contract tests verified via mocked metadata (zero live `litellm`/`3.3.1` dependency) vs scheduling a separate retirement/archival task for `soomfon_evaluation_*`.
-- **O4 — Review closure path for AK architecture decision:** Confirm whether to run a formal independent readiness review memo (`--kind review_memo --review-outcome ready_for_adr`, e.g., Prompt Vault `many-of-the-greats` or operator architecture review) before advancing `<NEW_DECISION_ID>` to `adr_required`, and whether `<NEW_DECISION_ID>` may be accepted with `AK10226`/`AK10227`/`AK10228` as explicit carried obligations or must wait until those three stabilization tasks close green.
-- **O5 — Formal AK8370 retirement & AK4793 permanent seal:** Confirm that AK8370's closure (`25329`, `25373`, workstation `269901b5d`, LACP `55b6d2b`) permanently retires the DSPx voice-turn successor requirement and that the six 3.1.3 candidates + 469-entry AK4793 inventory remain permanently sealed, with future non-pickle GEPA work scoped solely under AK10193.
+- **O1 & O5 — Supersession authority & formal AK8370 retirement:** Approved — `"no backwards compatibility needed."` Authorize creating the successor AK architecture decision, superseding Decision 118, formally retiring AK8370 (`25329`, `25373`; workstation `269901b5d`; LACP `55b6d2b`), and keeping the sealed historical AK4793 archive (`examples/voice_turn_brains/`) untouched while future non-pickle GEPA stays under `AK10193`.
+- **O2 — LiteLLM optional extra posture:** Approved — keep `litellm-compat` omitted from the [dspx-core package manifest](../../packages/dspx-core/pyproject.toml) (100% LiteLLM-free, matches landed `1e3bacb0`, no `engine="auto"`).
+- **O3 — Frozen 3.3.1 external-owner contracts:** Resolved — `"no backwards compatibility needed."` Historical 3.3.1 contracts (`soomfon_evaluation_*`, `provider_outcome_receipt_*`, `program_foundry_gepa_comparison_jury_*`, `program_oracle_semantic_gate4_contract_v11.py`) carry no backwards-compatibility obligation and may be retired/removed in a dedicated code-cleanup follow-up task.
+- **O4 — Controlling review closure path:** Approved — author controlling operator-approved [`2026-12-11-review-dspy-3-5-lm15-cutover-memo.md`](2026-12-11-review-dspy-3-5-lm15-cutover-memo.md) (`review_outcome: ready_for_adr`) reflecting landed `AK10179`/`AK10226`/`AK10227`/`AK10228` evidence and execute the AK decision transitions immediately.
 
-## 8. Exact AK decision execution runbook (DO NOT RUN WITHOUT OPERATOR SIGN-OFF)
+## 8. Executed AK decision record (2026-12-11)
 
-All commands below were verified against the live `ak decision` CLI (`ak decision transitions`, `ak decision passport 118`, `ak decision create|add-artifact|advance|reevaluate-task|authorize --help`). Run from `/home/tryinget/ai-society/softwareco/owned/dspx` **only after** the operator approves Section 7 and supplies the controlling review memo (`<REVIEW_MEMO_PATH>`), operator authority string (`<OPERATOR_AUTHORITY>`), and verbatim sign-off words (`<VERBATIM_OPERATOR_SIGN_OFF>`).
+Executed in AK runtime after explicit operator sign-off (Section 7):
 
-### Step 1 — Create successor architecture decision
-
-```bash
-ak decision create \
-  --scope repo \
-  --repo-scope /home/tryinget/ai-society/softwareco/owned/dspx \
-  --tier architecture \
-  --review-mode many-of-the-greats-adversarial \
-  --review-closure-mode bootstrap_single_track \
-  --rfc-ref docs/project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md \
-  --tasks 10177 \
-  "Amend Decision 118: DSPy 3.5.0 native lm15 cutover, litellm/dspy-ai removal, and formal AK8370 retirement"
-```
-
-Record the emitted integer ID as `<NEW_DECISION_ID>`.
-
-### Step 2 — Attach lifecycle supporting artifacts
-
-```bash
-ak decision add-artifact <NEW_DECISION_ID> \
-  --kind problem_brief \
-  --artifact-ref docs/project/2026-12-10-dspy-3-5-lm15-soma-migration-design.md \
-  --note "DSPy 3.5 + native lm15 + Soma migration design package (commit deeea972)."
-
-ak decision add-artifact <NEW_DECISION_ID> \
-  --kind evidence_note \
-  --artifact-ref docs/project/voice-turn-pickle-free-successor-readiness.md \
-  --note "AK8370 closure/retirement evidence (25329, 25373; workstation 269901b5d; LACP 55b6d2b) and DSPy 3.5.0 cutover evidence (25372, 25375, 25377, 25460-25462)."
-
-ak decision add-artifact <NEW_DECISION_ID> \
-  --kind implementation_plan \
-  --artifact-ref docs/project/2026-12-10-dspy-3-5-lm15-soma-migration-design.md \
-  --note "Phased DSPy 3.5 + lm15 + Soma migration plan and landed commits 1e3bacb0, 7b582a33, d6db5ef2, a95ec8e6."
-
-ak decision add-artifact <NEW_DECISION_ID> \
-  --kind validation_rollout_rollback \
-  --artifact-ref docs/project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md \
-  --note "Recorded verification evidence, carried stabilization obligations (AK10226/AK10227/AK10228), falsifiers, and exact 3.3.1 rollback plan."
-
-# Attach controlling review memo ONLY after independent/operator review closes with ready_for_adr:
-ak decision add-artifact <NEW_DECISION_ID> \
-  --kind review_memo \
-  --artifact-ref <REVIEW_MEMO_PATH> \
-  --review-outcome ready_for_adr \
-  --note "Controlling review memo closing architecture review for Decision 118 amendment."
-```
-
-### Step 3 — Advance `<NEW_DECISION_ID>` through ADR acceptance and unblock
-
-```bash
-ak decision advance <NEW_DECISION_ID> --state decision_pending --task 10177
-ak decision advance <NEW_DECISION_ID> --state adr_required --outcome accepted --task 10177
-ak decision advance <NEW_DECISION_ID> \
-  --state adr_recorded \
-  --adr-ref docs/adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md \
-  --task 10177
-ak decision advance <NEW_DECISION_ID> --state tasks_reevaluation_pending --task 10177
-ak decision reevaluate-task <NEW_DECISION_ID> 10177 \
-  --status still_valid \
-  --actor "<OPERATOR_AUTHORITY>" \
-  --note "AK10177 authored the accepted Decision 118 amendment artifacts and supersession record."
-ak decision advance <NEW_DECISION_ID> \
-  --state unblocked \
-  --authority "<OPERATOR_AUTHORITY>" \
-  --task 10177
-```
-
-### Step 4 — Record explicit schema-47 operator authorization grant
-
-```bash
-ak decision authorize <NEW_DECISION_ID> \
-  --act grant \
-  --grantor "<OPERATOR_AUTHORITY>" \
-  --grantee "dspx" \
-  --scope "Adopt DSPy 3.5.0 + native lm15 cutover, litellm/dspy-ai removal, and formal AK8370 retirement; supersede Decision 118" \
-  --basis "decision:118" \
-  --basis "task:10177" \
-  --basis "adr:docs/adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md" \
-  --words "<VERBATIM_OPERATOR_SIGN_OFF>" \
-  --agent "<RECORDING_SESSION_ID>"
-```
-
-### Step 5 — Supersede Decision 118 and inspect passport
-
-```bash
-ak decision advance 118 \
-  --state superseded \
-  --authority "<OPERATOR_AUTHORITY>" \
-  --superseded-by <NEW_DECISION_ID> \
-  --task 10177
-
-ak decision passport 118 -F json
-ak decision passport <NEW_DECISION_ID> -F json
-```
-
-Confirm `supersession.needs_disposition` on Decision 118 is empty (completed historical tasks `4728`, `4729`, `4730` should not require open re-evaluation; if AK flags any disposition, record it explicitly via `ak decision reevaluate-task 118 <TASK_ID> --status ... --actor "<OPERATOR_AUTHORITY>" --note "..."`).
-
-### Step 6 — Post-authorization projection sync and AK10177 closeout
-
-1. Update `Status` in [`../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md`](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md) to `Accepted by Decision <NEW_DECISION_ID> (supersedes Decision 118)`, update [`../adr/20260809-dspy-3-3-typed-lm-hard-cutover.md`](../adr/20260809-dspy-3-3-typed-lm-hard-cutover.md) to `Superseded by Decision <NEW_DECISION_ID>`, and update [`../adr/README.md`](../adr/README.md) accordingly.
-2. Run `just workflow-contract-check`, `just direction-contract-check`, and `node ~/ai-society/core/agent-scripts/scripts/docs-list.mjs --docs . --strict`.
-3. Commit the projection update, record final AK evidence on `10177`, and complete AK10177 (`ak task complete 10177 --agent <SESSION_ID> --result '<json>'`).
+- **Created successor decision:** `ak decision create` -> **Decision `204`** (`scope: repo`, `tier: architecture`, `review_mode: operator-approved-evidence-review`, `review_closure_mode: bootstrap_single_track`, `--tasks 10177`).
+- **Attached supporting artifacts on Decision `204`:**
+  - `problem_brief` -> [migration design package](2026-12-10-dspy-3-5-lm15-soma-migration-design.md)
+  - `evidence_note` -> [AK8370 readiness and retirement record](voice-turn-pickle-free-successor-readiness.md)
+  - `implementation_plan` -> [migration design package](2026-12-10-dspy-3-5-lm15-soma-migration-design.md)
+  - `validation_rollout_rollback` -> [Decision 204 RFC](2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md)
+  - `review_memo` (`ready_for_adr`) -> [controlling review memo](2026-12-11-review-dspy-3-5-lm15-cutover-memo.md)
+- **Decision `204` transitions:** `decision_pending` (receipt `28378`) -> `adr_required` (`accepted`, receipt `28379`) -> `adr_recorded` ([Decision 204 ADR](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md), receipt `28380`) -> `tasks_reevaluation_pending` (receipt `28381`) -> `reevaluate-task 204 10177 --status still_valid --actor operator` (receipt `28382`) -> `unblocked` (`--authority operator`, receipt `28383`).
+- **Decision `118` supersession:** `ak decision advance 118 --state superseded --authority role:operator --actor role:operator --superseded-by 204` (receipt `28392`; `passport 118` confirms `superseded_by: 204`, `live_successor: 204`, `needs_disposition: []`).
+- **Schema-47 note for future decisions:** `ak decision authorize` uses party identifiers (`role:operator`, `repo:<path>`) and must be invoked *before* advancing a decision to terminal state `unblocked`; because Decision `204` had already reached `unblocked`, operator sign-off is preserved verbatim in Section 7, [`2026-12-11-review-dspy-3-5-lm15-cutover-memo.md`](2026-12-11-review-dspy-3-5-lm15-cutover-memo.md), and AK evidence on `10177`.

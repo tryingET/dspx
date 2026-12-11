@@ -14,7 +14,7 @@ type: "reference"
 
 - Hardware voice-turn no longer routes through LACP or DSPx: `softwareco/infra/workstation` replaced the 4-layer `LACP → DSPx → Soma` chain with direct Soma calls (`269901b5d`), OpenDeck has been quiesced and replaced by **`soomfon-control`** (`softwareco/owned/soomfon-control`, sole HID owner of `n3-8730DB780521`), and `local-ai-control-plane` (`LACP`) is archived read-only (`55b6d2b`, tag `archive/2026-12-lacp-final`).
 - DSPx now operates as an offline DSPy workbench on **DSPy 3.5.0 + native `lm15` + Soma** (`1e3bacb0`, `7b582a33`, `d6db5ef2`). Future pickle-free GEPA state/materializer work is tracked separately in **AK10193**.
-- Formal retirement of AK8370 and codification of the DSPy 3.5.0 + native `lm15` workbench posture are bundled into the proposed Decision 118 amendment package under AK10177 ([RFC](2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md), [draft ADR](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md); pending operator decision gate).
+- Formal retirement of AK8370 and codification of the DSPy 3.5.0 + native `lm15` workbench posture are accepted under AK **Decision 204** (superseding Decision 118 under AK10177; [RFC](2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md), [ADR](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md), [review memo](2026-12-11-review-dspy-3-5-lm15-cutover-memo.md)).
 - The sections below are retained verbatim as the historical pre-cutover readiness record explaining why the six 3.1.3 artifacts stay permanently sealed and why pickle-backed GEPA remains compatibility-only.
 
 ### Sealed historical baseline (unchanged)
@@ -78,5 +78,5 @@ A separate DSPx engineering task (before any voice-turn regeneration) must defin
 
 AK8370 is **closed and retired** (`25329`, `25373`); no LACP voice-turn successor regeneration is pending. Do not regenerate historical candidates, mutate `ai-control-brains.json`, load historical pickles, or execute any of the six sealed 3.1.3 candidates. Pending governance and engineering follow-ups live separately in:
 
-- **AK10177:** Operator decision gate on the Decision 118 amendment package ([RFC](2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md), [draft ADR](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md)).
+- **AK10177 / Decision 204 (completed 2026-12-11):** Accepted AK Decision 204 superseding Decision 118 ([RFC](2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md), [ADR](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md), [review memo](2026-12-11-review-dspy-3-5-lm15-cutover-memo.md)).
 - **AK10193:** Standalone non-pickle GEPA state persistence and pure-Python candidate materializer design/implementation for future DSPx workbench programs.
