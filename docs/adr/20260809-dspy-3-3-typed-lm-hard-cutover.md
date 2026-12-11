@@ -11,6 +11,8 @@ type: "decision"
 
 Accepted by Decision 118.
 
+Proposed amendment/supersession draft (pending operator decision gate in AK10177; Decision 118 remains `accepted` until superseded in AK): [`20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md`](20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md) and [`../project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md`](../project/2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md).
+
 Accepted RFC: `../project/2026-08-09-dspy-3-3-typed-lm-hard-cutover-rfc.md`
 
 Controlling review: `../project/2026-08-09-review-dspy-3-3-typed-lm-hard-cutover-many-greats.md` with outcome `ready_for_adr`.

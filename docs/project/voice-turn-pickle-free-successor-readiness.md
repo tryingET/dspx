@@ -14,7 +14,8 @@ type: "reference"
 
 - Hardware voice-turn no longer routes through LACP or DSPx: `softwareco/infra/workstation` replaced the 4-layer `LACP → DSPx → Soma` chain with direct Soma calls (`269901b5d`), OpenDeck has been quiesced and replaced by **`soomfon-control`** (`softwareco/owned/soomfon-control`, sole HID owner of `n3-8730DB780521`), and `local-ai-control-plane` (`LACP`) is archived read-only (`55b6d2b`, tag `archive/2026-12-lacp-final`).
 - DSPx now operates as an offline DSPy workbench on **DSPy 3.5.0 + native `lm15` + Soma** (`1e3bacb0`, `7b582a33`, `d6db5ef2`). Future pickle-free GEPA state/materializer work is tracked separately in **AK10193**.
-- The analysis below is retained as the historical readiness record explaining why the six 3.1.3 artifacts stay sealed and why pickle-backed GEPA remains compatibility-only.
+- Formal retirement of AK8370 and codification of the DSPy 3.5.0 + native `lm15` workbench posture are bundled into the proposed Decision 118 amendment package under AK10177 ([RFC](2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md), [draft ADR](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md); pending operator decision gate).
+- The sections below are retained verbatim as the historical pre-cutover readiness record explaining why the six 3.1.3 artifacts stay permanently sealed and why pickle-backed GEPA remains compatibility-only.
 
 ### Sealed historical baseline (unchanged)
 
@@ -63,9 +64,9 @@ A separate DSPx engineering task (before any voice-turn regeneration) must defin
   3. **Binding surface:** Approve a **separately identified successor binding file** (recommended, leaving AK4793-frozen `examples/voice_turn_brains/ai-control-brains.json` and `manifest-index.json` untouched and pointing `ai-control --dspx-config` at the new successor binding) rather than mutating frozen historical paths.
   4. **Evaluation and rollout contract:** Specify the target Soma endpoint/model route (`docs/project/voice-turn-routing.md`), mandatory grounding/citation checks for `researched` and `deep-research`, domain quality acceptance criteria, and rollback trigger/owner per the governance-kernel production-activation packet.
 
-## Exact AK8370 completion criteria
+## Historical pre-cutover AK8370 completion criteria (superseded 2026-12-10)
 
-AK8370 may be closed (`ak task complete 8370`) only when all of the following are landed with recorded AK evidence:
+> **Retired by architectural cutover:** Before hardware voice-turn cut over directly to Soma (`269901b5d`) and LACP was archived (`55b6d2b`), the criteria below governed closing AK8370 via a new LACP-routed DSPx successor. AK8370 was instead closed on 2026-12-10 (`materializer_fixed_and_caller_cutover_complete`, AK evidence `25329`, `25373`) with zero remaining live callers of `ai-control-brains.json`. Retained here strictly as historical audit context.
 
 1. Routing-owner decision is recorded in AK (successor class, binding path, acceptance criteria, and rollback owner).
 2. If Option B is selected, the non-pickle GEPA state and materializer contract is implemented, reviewed, and verified offline with zero pickle loading and passing `_verify_generated_program_surfaces_safety` and replay checks.
@@ -73,6 +74,9 @@ AK8370 may be closed (`ak task complete 8370`) only when all of the following ar
 4. The separately identified successor routing binding is created (or owner-authorized binding updated) while all six historical 3.1.3 candidates, the AK4793 inventory checks, surface-safety policy, and trusted-root bounds remain unchanged and green.
 5. Production activation / routing transition is authorized and recorded in AK by the owning domain.
 
-## Next authorized step
+## Current status and next authorized step
 
-Route this readiness brief to the SoftwareCo / LACP voice-turn routing owner to record the Option A vs Option B and successor-binding decision in AK. Do not regenerate candidates, mutate `ai-control-brains.json`, load historical pickles, or execute any of the six sealed candidates until that owner decision is recorded.
+AK8370 is **closed and retired** (`25329`, `25373`); no LACP voice-turn successor regeneration is pending. Do not regenerate historical candidates, mutate `ai-control-brains.json`, load historical pickles, or execute any of the six sealed 3.1.3 candidates. Pending governance and engineering follow-ups live separately in:
+
+- **AK10177:** Operator decision gate on the Decision 118 amendment package ([RFC](2026-12-11-dspy-3-5-lm15-cutover-and-ak8370-retirement-rfc.md), [draft ADR](../adr/20261211-dspy-3-5-lm15-cutover-and-ak8370-retirement.md)).
+- **AK10193:** Standalone non-pickle GEPA state persistence and pure-Python candidate materializer design/implementation for future DSPx workbench programs.
