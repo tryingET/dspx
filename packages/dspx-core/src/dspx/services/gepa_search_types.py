@@ -263,25 +263,33 @@ class GEPAStopperConfig:
         )
 
     def build_stoppers(self) -> list[Any]:
-        from gepa.utils.stop_condition import (
-            MaxCandidateProposalsStopper,
-            MaxTrackedCandidatesStopper,
-            NoImprovementStopper,
-            ScoreThresholdStopper,
-            TimeoutStopCondition,
-        )
+        requested: list[tuple[str, Any]] = []
+        if self.no_improvement_patience is not None:
+            requested.append(("NoImprovementStopper", self.no_improvement_patience))
+        if self.score_threshold is not None:
+            requested.append(("ScoreThresholdStopper", float(self.score_threshold)))
+        if self.timeout_seconds is not None:
+            requested.append(("TimeoutStopCondition", float(self.timeout_seconds)))
+        if self.max_tracked_candidates is not None:
+            requested.append(
+                ("MaxTrackedCandidatesStopper", self.max_tracked_candidates)
+            )
+        if self.max_candidate_proposals is not None:
+            requested.append(
+                ("MaxCandidateProposalsStopper", self.max_candidate_proposals)
+            )
+        if not requested:
+            return []
+        import gepa.utils.stop_condition as stop_mod
+        from dspx.services.gepa_checkpoint_custody import require_gepa_main_capability
 
         stoppers: list[Any] = []
-        if self.no_improvement_patience is not None:
-            stoppers.append(NoImprovementStopper(self.no_improvement_patience))
-        if self.score_threshold is not None:
-            stoppers.append(ScoreThresholdStopper(float(self.score_threshold)))
-        if self.timeout_seconds is not None:
-            stoppers.append(TimeoutStopCondition(float(self.timeout_seconds)))
-        if self.max_tracked_candidates is not None:
-            stoppers.append(MaxTrackedCandidatesStopper(self.max_tracked_candidates))
-        if self.max_candidate_proposals is not None:
-            stoppers.append(MaxCandidateProposalsStopper(self.max_candidate_proposals))
+        for cls_name, value in requested:
+            stopper_cls = getattr(stop_mod, cls_name, None)
+            if stopper_cls is None:
+                require_gepa_main_capability("stoppers")
+                raise AssertionError(f"missing GEPA stopper: {cls_name}")
+            stoppers.append(stopper_cls(value))
         return stoppers
 
     def to_dict(self) -> dict[str, object]:

@@ -10,7 +10,8 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Mapping
 import json
-from urllib.parse import quote
+import re
+from urllib.parse import quote, urlparse
 from typing import Any, cast
 import uuid
 
@@ -35,6 +36,9 @@ _SCOPE = "exact-observed-resolved-installed-python-distribution-closure"
 _ROOT_NAME = "dspx-core"
 _MAX_DISTRIBUTIONS = 4_000
 _MARKER_ENVIRONMENT_KEYS = frozenset(default_environment())
+_GIT_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+_GITHUB_PATH_RE = re.compile(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+_VCS_PROPERTY_NAMES = ("dspx:vcs:type", "dspx:vcs:url", "dspx:vcs:commit-id")
 
 
 def _safe_text(value: object, label: str, *, limit: int = 1_024) -> str:
@@ -45,8 +49,79 @@ def _safe_text(value: object, label: str, *, limit: int = 1_024) -> str:
     return value
 
 
-def _ref(name: str, version: str) -> str:
+def normalize_vcs(
+    vcs: Mapping[str, Any] | None, *, owner: str
+) -> dict[str, str] | None:
+    if vcs is None:
+        return None
+    if not isinstance(vcs, Mapping):
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} VCS metadata is invalid"
+        )
+    vcs_type = _safe_text(vcs.get("type"), f"installed distribution {owner} VCS type")
+    if vcs_type != "git":
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} VCS type is unsupported: {vcs_type}"
+        )
+    url = _safe_text(vcs.get("url"), f"installed distribution {owner} VCS url")
+    if any(character.isspace() for character in url):
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} VCS url is unsafe or non-canonical"
+        )
+    parsed = urlparse(url)
+    path_parts = [part for part in parsed.path.split("/") if part]
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or not path_parts
+        or any(part in {".", ".."} for part in path_parts)
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} VCS url is unsafe or non-canonical"
+        )
+    commit_id = _safe_text(
+        vcs.get("commit_id"), f"installed distribution {owner} VCS commit_id"
+    ).lower()
+    if not _GIT_COMMIT_RE.fullmatch(commit_id):
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} VCS commit_id is invalid"
+        )
+    return {"type": "git", "url": url, "commit_id": commit_id}
+
+
+def component_ref(
+    name: str, version: str, *, vcs: Mapping[str, str] | None = None
+) -> str:
+    if vcs is not None:
+        parsed = urlparse(vcs["url"])
+        if parsed.netloc.lower() == "github.com":
+            match = _GITHUB_PATH_RE.fullmatch(parsed.path)
+            if match:
+                owner, repo = match.group(1).lower(), match.group(2).lower()
+                return f"pkg:github/{owner}/{repo}@{vcs['commit_id']}"
+        vcs_spec = quote(f"git+{vcs['url']}@{vcs['commit_id']}", safe="")
+        return (
+            f"pkg:generic/{_purl_name(name)}@{quote(version, safe='.-_')}"
+            f"?vcs_url={vcs_spec}"
+        )
     return f"pkg:pypi/{_purl_name(name)}@{quote(version, safe='.-_')}"
+
+
+def serial_version_token(
+    name: str, version: str, *, vcs: Mapping[str, str] | None = None
+) -> str:
+    base = f"{name}=={version}"
+    if vcs is not None:
+        return f"{base}@git+{vcs['url']}#{vcs['commit_id']}"
+    return base
+
+
+def _ref(name: str, version: str, *, vcs: Mapping[str, str] | None = None) -> str:
+    return component_ref(name, version, vcs=vcs)
 
 
 def _wheel_direct_dependencies(
@@ -101,14 +176,59 @@ def _wheel_direct_dependencies(
     return sorted(active)
 
 
+def _vcs_from_component_properties(value: object, *, owner: str) -> dict[str, str]:
+    if not isinstance(value, list) or len(value) != len(_VCS_PROPERTY_NAMES):
+        raise CoreReleaseEvidenceError(
+            "resolved environment SBOM component VCS properties drift"
+        )
+    parsed: list[tuple[str, str]] = []
+    for raw in value:
+        if not isinstance(raw, Mapping) or set(raw) != {"name", "value"}:
+            raise CoreReleaseEvidenceError(
+                "resolved environment SBOM component VCS properties drift"
+            )
+        property_row = cast(Mapping[str, Any], raw)
+        prop_name = _safe_text(
+            property_row.get("name"),
+            f"resolved environment component {owner} property name",
+        )
+        prop_value = _safe_text(
+            property_row.get("value"),
+            f"resolved environment component {owner} property value",
+        )
+        parsed.append((prop_name, prop_value))
+    if tuple(name for name, _ in parsed) != _VCS_PROPERTY_NAMES:
+        raise CoreReleaseEvidenceError(
+            "resolved environment SBOM component VCS property order drift"
+        )
+    by_name = dict(parsed)
+    normalized = normalize_vcs(
+        {
+            "type": by_name["dspx:vcs:type"],
+            "url": by_name["dspx:vcs:url"],
+            "commit_id": by_name["dspx:vcs:commit-id"],
+        },
+        owner=owner,
+    )
+    assert normalized is not None
+    if by_name["dspx:vcs:commit-id"] != normalized["commit_id"]:
+        raise CoreReleaseEvidenceError(
+            "resolved environment SBOM component VCS commit_id drift"
+        )
+    return normalized
+
+
 def _component_row(value: object, *, root: bool) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise CoreReleaseEvidenceError("resolved environment SBOM component drift")
     row = cast(Mapping[str, Any], value)
-    expected_fields = {"type", "bom-ref", "name", "version", "purl"}
+    base_fields = {"type", "bom-ref", "name", "version", "purl"}
+    keys = set(row)
     if root:
-        expected_fields |= {"hashes", "properties"}
-    if set(row) != expected_fields or row.get("type") != "library":
+        valid_fields = keys == (base_fields | {"hashes", "properties"})
+    else:
+        valid_fields = keys == base_fields or keys == (base_fields | {"properties"})
+    if not valid_fields or row.get("type") != "library":
         raise CoreReleaseEvidenceError("resolved environment SBOM component drift")
     name = _safe_text(row.get("name"), "resolved environment component name")
     if name != canonicalize_name(name):
@@ -125,7 +245,10 @@ def _component_row(value: object, *, root: bool) -> dict[str, Any]:
         raise CoreReleaseEvidenceError(
             "resolved environment SBOM component version drift"
         ) from exc
-    ref = _ref(name, version)
+    vcs: dict[str, str] | None = None
+    if not root and "properties" in row:
+        vcs = _vcs_from_component_properties(row.get("properties"), owner=name)
+    ref = _ref(name, version, vcs=vcs)
     if row.get("bom-ref") != ref or row.get("purl") != ref:
         raise CoreReleaseEvidenceError(
             "resolved environment SBOM component reference drift"
@@ -364,7 +487,17 @@ def validate_retained_environment_sbom(
     identity_json = json.dumps(environment, sort_keys=True, separators=(",", ":"))
     graph_json = json.dumps(graph_identity, sort_keys=True, separators=(",", ":"))
     versions = ",".join(
-        f"{row['name']}=={row['version']}"
+        serial_version_token(
+            cast(str, row["name"]),
+            cast(str, row["version"]),
+            vcs=(
+                _vcs_from_component_properties(
+                    row["properties"], owner=cast(str, row["name"])
+                )
+                if row["name"] != _ROOT_NAME and "properties" in row
+                else None
+            ),
+        )
         for row in sorted(all_components, key=lambda row: cast(str, row["name"]))
     )
     serial_seed = f"{wheel_hash}:{proof_hash}:{identity_json}:{graph_json}:{versions}"

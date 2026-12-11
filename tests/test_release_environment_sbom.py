@@ -129,10 +129,11 @@ def test_environment_sbom_is_deterministic_complete_and_bound() -> None:
     assert root["hashes"] == [
         {"alg": "SHA-256", "content": hashlib.sha256(_wheel_bytes()).hexdigest()}
     ]
-    assert (
-        root["properties"][1]["value"]
-        == hashlib.sha256(b'{"proof":"exact"}').hexdigest()
-    )
+    expected_proof_sha = hashlib.sha256(b'{"proof":"exact"}').hexdigest()
+    assert root["properties"][1] == {
+        "name": "dspx:installed-proof:sha256",
+        "value": expected_proof_sha,
+    }
     assert (
         module.validate_environment_sbom(
             first,
@@ -546,6 +547,174 @@ def test_environment_sbom_rejects_tamper_duplicate_json_and_secret_shaped_output
     with pytest.raises(module.CoreReleaseEvidenceError, match="constants drift"):
         module.validate_retained_environment_sbom(
             wrong_constant,
+            wheel_raw=_wheel_bytes(),
+            wheel_filename="dspx_core-0.1.0-py3-none-any.whl",
+            installed_proof_raw=b'{"proof":"exact"}',
+        )
+
+
+def test_environment_sbom_emits_honest_github_and_generic_vcs_purls_and_validates_retained() -> (
+    None
+):
+    module = _load()
+    commit_a = "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47"
+    commit_b = "b1c0d0339aaac1b547448c3b7f0aa7eab63ecc47"
+    records = _records()
+    records[1]["vcs"] = {
+        "type": "git",
+        "url": "https://github.com/gepa-ai/gepa.git",
+        "commit_id": commit_a,
+    }
+    records[2]["vcs"] = {
+        "type": "git",
+        "url": "https://git.example.org/team/beta.git",
+        "commit_id": commit_b,
+    }
+
+    sbom = _build(module, records)
+    by_name = {row["name"]: row for row in sbom["components"]}
+
+    alpha = by_name["alpha"]
+    assert alpha["purl"] == f"pkg:github/gepa-ai/gepa@{commit_a}"
+    assert alpha["bom-ref"] == alpha["purl"]
+    assert alpha["properties"] == [
+        {"name": "dspx:vcs:type", "value": "git"},
+        {"name": "dspx:vcs:url", "value": "https://github.com/gepa-ai/gepa.git"},
+        {"name": "dspx:vcs:commit-id", "value": commit_a},
+    ]
+
+    beta = by_name["beta"]
+    assert beta["purl"].startswith("pkg:generic/beta@3?vcs_url=")
+    assert beta["bom-ref"] == beta["purl"]
+    assert beta["properties"][2] == {"name": "dspx:vcs:commit-id", "value": commit_b}
+
+    gamma = by_name["gamma"]
+    assert gamma["purl"] == "pkg:pypi/gamma@1.2.5"
+    assert "properties" not in gamma
+
+    assert (
+        module.validate_environment_sbom(
+            sbom,
+            wheel_raw=_wheel_bytes(),
+            wheel_filename="dspx_core-0.1.0-py3-none-any.whl",
+            installed_proof_raw=b'{"proof":"exact"}',
+            records=records,
+            environment=_environment(),
+        )
+        == sbom
+    )
+    assert (
+        module.validate_retained_environment_sbom(
+            sbom,
+            wheel_raw=_wheel_bytes(),
+            wheel_filename="dspx_core-0.1.0-py3-none-any.whl",
+            installed_proof_raw=b'{"proof":"exact"}',
+        )
+        == sbom
+    )
+
+    records_other_commit = _records()
+    records_other_commit[1]["vcs"] = {
+        "type": "git",
+        "url": "https://github.com/gepa-ai/gepa.git",
+        "commit_id": commit_b,
+    }
+    records_other_commit[2]["vcs"] = records[2]["vcs"]
+    other_sbom = _build(module, records_other_commit)
+    assert other_sbom["serialNumber"] != sbom["serialNumber"]
+
+
+@pytest.mark.parametrize(
+    ("vcs", "message"),
+    [
+        (
+            {
+                "type": "hg",
+                "url": "https://github.com/gepa-ai/gepa.git",
+                "commit_id": "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47",
+            },
+            "VCS type is unsupported",
+        ),
+        (
+            {
+                "type": "git",
+                "url": "https://user:secret@github.com/gepa-ai/gepa.git",
+                "commit_id": "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47",
+            },
+            "VCS url is unsafe",
+        ),
+        (
+            {
+                "type": "git",
+                "url": "http://github.com/gepa-ai/gepa.git",
+                "commit_id": "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47",
+            },
+            "VCS url is unsafe",
+        ),
+        (
+            {
+                "type": "git",
+                "url": "https://github.com/gepa-ai/gepa.git",
+                "commit_id": "not-a-sha",
+            },
+            "VCS commit_id is invalid",
+        ),
+    ],
+)
+def test_environment_sbom_rejects_unsafe_or_invalid_vcs_metadata(
+    vcs: dict[str, str],
+    message: str,
+) -> None:
+    module = _load()
+    records = _records()
+    records[1]["vcs"] = vcs
+    with pytest.raises(module.CoreReleaseEvidenceError, match=message):
+        _build(module, records)
+
+
+def test_retained_environment_sbom_rejects_tampered_vcs_properties_or_purl() -> None:
+    module = _load()
+    commit = "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47"
+    records = _records()
+    records[1]["vcs"] = {
+        "type": "git",
+        "url": "https://github.com/gepa-ai/gepa.git",
+        "commit_id": commit,
+    }
+
+    tampered_purl = _build(module, records)
+    tampered_purl["components"][0]["purl"] = "pkg:pypi/alpha@2.4.0"
+    with pytest.raises(
+        module.CoreReleaseEvidenceError, match="component reference drift"
+    ):
+        module.validate_retained_environment_sbom(
+            tampered_purl,
+            wheel_raw=_wheel_bytes(),
+            wheel_filename="dspx_core-0.1.0-py3-none-any.whl",
+            installed_proof_raw=b'{"proof":"exact"}',
+        )
+
+    tampered_order = _build(module, records)
+    tampered_order["components"][0]["properties"] = list(
+        reversed(tampered_order["components"][0]["properties"])
+    )
+    with pytest.raises(
+        module.CoreReleaseEvidenceError, match="VCS property order drift"
+    ):
+        module.validate_retained_environment_sbom(
+            tampered_order,
+            wheel_raw=_wheel_bytes(),
+            wheel_filename="dspx_core-0.1.0-py3-none-any.whl",
+            installed_proof_raw=b'{"proof":"exact"}',
+        )
+
+    tampered_commit = _build(module, records)
+    tampered_commit["components"][0]["properties"][2]["value"] = "0" * 40
+    with pytest.raises(
+        module.CoreReleaseEvidenceError, match="component reference drift"
+    ):
+        module.validate_retained_environment_sbom(
+            tampered_commit,
             wheel_raw=_wheel_bytes(),
             wheel_filename="dspx_core-0.1.0-py3-none-any.whl",
             installed_proof_raw=b'{"proof":"exact"}',

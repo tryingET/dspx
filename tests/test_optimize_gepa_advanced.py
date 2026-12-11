@@ -610,3 +610,62 @@ def test_optimize_gepa_cli_forwards_full_search_config(
     assert cfg.reflection.mode == "combee"
     assert cfg.reflection.combee_duplication_factor == 3
     assert cfg.reflection.dataset_enricher == "score-summary"
+
+
+def test_require_gepa_main_capability_fails_closed_when_main_symbols_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gepa
+
+    import dspx.services.gepa_checkpoint_custody as custody
+
+    # Locked workspace gepa@a1c0d033 passes every main-only capability check.
+    for feature in (
+        "combee",
+        "stateless_reflection_lm",
+        "reflective_dataset_enricher",
+        "write_agent_state",
+        "optimize_anything",
+    ):
+        custody.require_gepa_main_capability(feature)
+
+    # Simulate standalone wheel installed against PyPI gepa==0.1.4 lacking main modules/kwargs.
+    monkeypatch.setattr(custody, "installed_gepa_git_rev", lambda: None)
+
+    def missing_import(name: str, *_args: Any, **_kwargs: Any) -> Any:
+        raise ModuleNotFoundError(f"No module named {name!r}")
+
+    monkeypatch.setattr(custody.importlib, "import_module", missing_import)
+
+    def legacy_optimize(student: Any, trainset: Any) -> Any:
+        return student, trainset
+
+    monkeypatch.setattr(gepa, "optimize", legacy_optimize)
+
+    for feature in (
+        "combee",
+        "stateless_reflection_lm",
+        "reflective_dataset_enricher",
+        "write_agent_state",
+        "optimize_anything",
+    ):
+        with pytest.raises(RuntimeError) as exc_info:
+            custody.require_gepa_main_capability(feature)
+        msg = str(exc_info.value)
+        assert custody.PINNED_GEPA_GIT_REV in msg
+        assert "gepa>=0.1.4,<0.2.0" in msg
+        assert "PyPI/unpinned" in msg
+
+    # Base default GEPASearchConfig without main-only options still builds cleanly!
+    base_direct, base_nested = GEPASearchConfig().build_dspy_gepa_options(
+        terminal_reflection_lm=lambda _prompt: "ok"
+    )
+    assert base_direct["use_merge"] is True
+    assert "reflective_dataset_enricher" not in base_nested
+    assert "write_agent_state" not in base_nested
+
+    # Requesting ComBEE against simulated PyPI 0.1.4 fails closed with actionable guidance.
+    with pytest.raises(RuntimeError, match=custody.PINNED_GEPA_GIT_REV):
+        GEPASearchConfig(
+            reflection=GEPAReflectionConfig(mode="combee")
+        ).build_dspy_gepa_options(terminal_reflection_lm=lambda _prompt: "ok")

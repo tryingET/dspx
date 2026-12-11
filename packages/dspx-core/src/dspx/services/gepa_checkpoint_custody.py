@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
+import inspect
 import json
 import os
 from collections.abc import Mapping, Sequence
@@ -24,6 +26,8 @@ from dspx.services.program_snapshot_safety import write_private_bytes_exclusive
 DSPX_CHECKPOINT_RECEIPT_FILENAME = "dspx_checkpoint_receipt.json"
 DSPX_CHECKPOINT_RECEIPT_SCHEMA = "dspx-gepa-checkpoint-receipt-v1"
 DSPX_GEPA_STATE_BIN = "gepa_state.bin"
+PINNED_GEPA_GIT_REV = "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47"
+PINNED_GEPA_GIT_URL = f"git+https://github.com/gepa-ai/gepa.git@{PINNED_GEPA_GIT_REV}"
 _MAX_RECEIPT_BYTES = 1024 * 1024
 
 __all__ = [
@@ -31,10 +35,13 @@ __all__ = [
     "DSPX_CHECKPOINT_RECEIPT_SCHEMA",
     "DSPX_GEPA_STATE_BIN",
     "DSPxReflectionCallable",
+    "PINNED_GEPA_GIT_REV",
+    "PINNED_GEPA_GIT_URL",
     "ScoreSummaryEnricher",
     "finalize_gepa_checkpoint_receipt",
     "installed_gepa_git_rev",
     "prepare_gepa_run_dir",
+    "require_gepa_main_capability",
     "validate_checkpoint_run_dir",
     "verify_gepa_checkpoint_receipt",
     "warm_start_student_from_state",
@@ -65,6 +72,79 @@ def installed_gepa_git_rev() -> str | None:
         return None
     except Exception:
         return None
+
+
+def _missing_gepa_main_error(feature: str, detail: str) -> RuntimeError:
+    installed_rev = installed_gepa_git_rev() or "PyPI/unpinned"
+    return RuntimeError(
+        f"GEPA capability {feature!r} requires pinned gepa-ai/gepa@{PINNED_GEPA_GIT_REV} "
+        f"({detail}; installed gepa git rev: {installed_rev}). "
+        "The standalone dspx-core wheel declares PEP 508 'gepa>=0.1.4,<0.2.0' for PyPI "
+        "portability; install from the locked DSPx workspace or install "
+        f"'gepa @ {PINNED_GEPA_GIT_URL}' to enable GEPA main-only capabilities."
+    )
+
+
+def require_gepa_main_capability(feature: str) -> None:
+    """Fail closed with actionable guidance if installed gepa lacks a main-only capability."""
+
+    if feature == "combee":
+        try:
+            mod = importlib.import_module("gepa.proposer.reflective_mutation.combee")
+        except ImportError as exc:
+            raise _missing_gepa_main_error(feature, str(exc)) from exc
+        if not hasattr(mod, "ComBEEReflectionLM"):
+            raise _missing_gepa_main_error(feature, "missing ComBEEReflectionLM")
+        return
+    if feature == "stateless_reflection_lm":
+        try:
+            mod = importlib.import_module(
+                "gepa.proposer.reflective_mutation.reflection_lm"
+            )
+        except ImportError as exc:
+            raise _missing_gepa_main_error(feature, str(exc)) from exc
+        if not hasattr(mod, "StatelessReflectionLM"):
+            raise _missing_gepa_main_error(feature, "missing StatelessReflectionLM")
+        return
+    if feature in {"reflective_dataset_enricher", "write_agent_state"}:
+        import gepa
+
+        params = inspect.signature(gepa.optimize).parameters
+        if feature not in params:
+            raise _missing_gepa_main_error(
+                feature, f"gepa.optimize lacks {feature!r} parameter"
+            )
+        return
+    if feature == "optimize_anything":
+        try:
+            oa_mod = importlib.import_module("gepa.optimize_anything")
+            launcher_mod = importlib.import_module("gepa.gepa_launcher")
+        except ImportError as exc:
+            raise _missing_gepa_main_error(feature, str(exc)) from exc
+        if not hasattr(oa_mod, "OptimizeAnythingConfig") or not hasattr(
+            oa_mod, "optimize_anything"
+        ):
+            raise _missing_gepa_main_error(
+                feature, "missing optimize_anything entrypoints"
+            )
+        engine_cfg = getattr(launcher_mod, "EngineConfig", None)
+        refl_cfg = getattr(launcher_mod, "ReflectionConfig", None)
+        if engine_cfg is None or refl_cfg is None:
+            raise _missing_gepa_main_error(
+                feature, "missing gepa_launcher EngineConfig/ReflectionConfig"
+            )
+        if "write_agent_state" not in inspect.signature(engine_cfg).parameters:
+            raise _missing_gepa_main_error(
+                feature, "EngineConfig lacks 'write_agent_state'"
+            )
+        if "reflective_dataset_enricher" not in inspect.signature(refl_cfg).parameters:
+            raise _missing_gepa_main_error(
+                feature, "ReflectionConfig lacks 'reflective_dataset_enricher'"
+            )
+        return
+    if feature == "stoppers":
+        raise _missing_gepa_main_error(feature, "missing requested GEPA stopper class")
+    raise ValueError(f"unknown GEPA capability check: {feature!r}")
 
 
 def _extract_lm_text(raw_outputs: Any) -> str:

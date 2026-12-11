@@ -35,6 +35,14 @@ extra. Prefer an explicit named torch index in an application dependency manager
 not an unrestricted extra-index fallback. Optional extras are not release smoke
 coverage.
 
+For PyPI/PEP 508 portability, `dspx-core` declares `gepa>=0.1.4,<0.2.0` while the
+DSPx workspace lockfile pins `gepa-ai/gepa@a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47`
+(recorded honestly in resolved-environment SBOMs as `pkg:github/gepa-ai/gepa@a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47`).
+Standalone wheel installs resolving PyPI `gepa==0.1.4` support base GEPA runs and
+fail closed with explicit install instructions if a GEPA main-only feature
+(`combee`, `reflective_dataset_enricher`, `write_agent_state`, `optimize_anything`)
+is requested.
+
 Licensing is custom Apache-based with an additional restrictive AI rider, named
 `LicenseRef-Apache-2.0-with-AI-Rider`. Read the full
 [LICENSE](https://github.com/tryingET/dspx/blob/main/LICENSE) before redistribution

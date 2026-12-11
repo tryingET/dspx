@@ -13,6 +13,7 @@ from typing import Any
 from dspx.services.gepa_checkpoint_custody import (
     DSPxReflectionCallable,
     ScoreSummaryEnricher,
+    require_gepa_main_capability,
 )
 from dspx.services.gepa_search_types import (
     CandidateSelectionMode,
@@ -214,6 +215,7 @@ class GEPASearchConfig:
         # DSPy's DspyAdapter always defines propose_new_texts, so GEPA requires
         # ComBEE / custom reflection templates to be wired via instruction_proposer.
         if self.reflection.mode == "combee":
+            require_gepa_main_capability("combee")
             from gepa.proposer.reflective_mutation.combee import ComBEEReflectionLM
 
             combee = ComBEEReflectionLM(
@@ -228,6 +230,7 @@ class GEPASearchConfig:
                 combee, receipt_callback=receipt_callback, is_combee=True
             )
         elif self.reflection.reflection_prompt_template is not None:
+            require_gepa_main_capability("stateless_reflection_lm")
             from gepa.proposer.reflective_mutation.reflection_lm import (
                 StatelessReflectionLM,
             )
@@ -243,9 +246,11 @@ class GEPASearchConfig:
             custom_enricher=custom_enricher,
         )
         if enricher is not None:
+            require_gepa_main_capability("reflective_dataset_enricher")
             nested["reflective_dataset_enricher"] = enricher
 
         if self.checkpoint.write_agent_state:
+            require_gepa_main_capability("write_agent_state")
             nested["write_agent_state"] = True
 
         return direct, nested

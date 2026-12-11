@@ -15,7 +15,6 @@ from itertools import islice
 import json
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
-from urllib.parse import quote
 import uuid
 
 from packaging.markers import default_environment
@@ -24,6 +23,9 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from core_release_environment_sbom_contract import (
+    component_ref as _ref,
+    normalize_vcs as _normalize_vcs,
+    serial_version_token as _serial_version_token_parts,
     validate_retained_environment_sbom as _validate_retained_environment_sbom,
 )
 from core_release_evidence_io import (
@@ -37,7 +39,6 @@ from core_release_evidence_io import (
 from core_release_sbom import (
     BOM_FORMAT,
     SPEC_VERSION,
-    _purl_name,
     _validate_official_schema,
     _wheel_inventory,
 )
@@ -49,6 +50,43 @@ _MAX_REQUIREMENTS_PER_DISTRIBUTION = 2_000
 _MAX_REQUIREMENT_CHARS = 4_096
 _ROOT_NAME = "dspx-core"
 _MARKER_ENVIRONMENT_KEYS = frozenset(default_environment())
+
+
+def _direct_url_vcs(
+    distribution: metadata.Distribution, owner: str
+) -> dict[str, str] | None:
+    raw = distribution.read_text("direct_url.json")
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} direct_url.json is invalid JSON"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} direct_url.json must be an object"
+        )
+    vcs_info = parsed.get("vcs_info")
+    if vcs_info is None:
+        return None
+    if not isinstance(vcs_info, dict):
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} direct_url.json vcs_info must be an object"
+        )
+    if parsed.get("subdirectory") is not None:
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} VCS subdirectory is unsupported"
+        )
+    return _normalize_vcs(
+        {
+            "type": vcs_info.get("vcs"),
+            "url": parsed.get("url"),
+            "commit_id": vcs_info.get("commit_id"),
+        },
+        owner=owner,
+    )
 
 
 def _safe_text(value: object, label: str, *, limit: int = 1_024) -> str:
@@ -89,7 +127,13 @@ def _requirement_identity(requirement: Requirement) -> str:
     )
 
 
-def _record(name: str, version: str, requirements: Iterable[str]) -> dict[str, Any]:
+def _record(
+    name: str,
+    version: str,
+    requirements: Iterable[str],
+    *,
+    vcs: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     canonical_name = canonicalize_name(_safe_text(name, "installed distribution name"))
     try:
         normalized_version = str(
@@ -119,13 +163,17 @@ def _record(name: str, version: str, requirements: Iterable[str]) -> dict[str, A
                 )
             continue
         unique_requirements[identity] = str(item)
-    return {
+    row: dict[str, Any] = {
         "name": canonical_name,
         "version": normalized_version,
         "requirements": [
             unique_requirements[identity] for identity in sorted(unique_requirements)
         ],
     }
+    normalized_vcs = _normalize_vcs(vcs, owner=canonical_name)
+    if normalized_vcs is not None:
+        row["vcs"] = normalized_vcs
+    return row
 
 
 def collect_installed_records() -> list[dict[str, Any]]:
@@ -134,8 +182,19 @@ def collect_installed_records() -> list[dict[str, Any]]:
         name = distribution.metadata.get("Name")
         version = distribution.metadata.get("Version")
         requirements = distribution.metadata.get_all("Requires-Dist", [])
+        canonical = canonicalize_name(str(name or "")) if name else ""
+        vcs = (
+            _direct_url_vcs(distribution, canonical)
+            if canonical and canonical != _ROOT_NAME
+            else None
+        )
         records.append(
-            _record(str(name or ""), str(version or ""), map(str, requirements))
+            _record(
+                str(name or ""),
+                str(version or ""),
+                map(str, requirements),
+                vcs=vcs,
+            )
         )
     return records
 
@@ -152,10 +211,12 @@ def _normalize_records(
             raise CoreReleaseEvidenceError(
                 "installed distribution requirements are invalid"
             )
+        raw_vcs = value.get("vcs")
         row = _record(
             cast(str, value.get("name")),
             cast(str, value.get("version")),
             (cast(str, item) for item in requirements),
+            vcs=cast(Mapping[str, Any] | None, raw_vcs),
         )
         name = cast(str, row["name"])
         if name in normalized:
@@ -318,8 +379,31 @@ def _environment_identity() -> dict[str, str]:
     }
 
 
-def _ref(name: str, version: str) -> str:
-    return f"pkg:pypi/{_purl_name(name)}@{quote(version, safe='.-_')}"
+def _component_entry(row: Mapping[str, Any]) -> dict[str, Any]:
+    vcs = cast(dict[str, str] | None, row.get("vcs"))
+    ref = _ref(cast(str, row["name"]), cast(str, row["version"]), vcs=vcs)
+    entry: dict[str, Any] = {
+        "type": "library",
+        "bom-ref": ref,
+        "name": row["name"],
+        "version": row["version"],
+        "purl": ref,
+    }
+    if vcs is not None:
+        entry["properties"] = [
+            {"name": "dspx:vcs:type", "value": vcs["type"]},
+            {"name": "dspx:vcs:url", "value": vcs["url"]},
+            {"name": "dspx:vcs:commit-id", "value": vcs["commit_id"]},
+        ]
+    return entry
+
+
+def _serial_version_token(row: Mapping[str, Any]) -> str:
+    return _serial_version_token_parts(
+        cast(str, row["name"]),
+        cast(str, row["version"]),
+        vcs=cast(dict[str, str] | None, row.get("vcs")),
+    )
 
 
 def build_environment_sbom(
@@ -359,22 +443,20 @@ def build_environment_sbom(
     wheel_hash = _sha256(wheel_raw)
     proof_hash = _sha256(installed_proof_raw)
     root_ref = _ref(_ROOT_NAME, cast(str, root["version"]))
-    components = [
-        {
-            "type": "library",
-            "bom-ref": _ref(cast(str, row["name"]), cast(str, row["version"])),
-            "name": row["name"],
-            "version": row["version"],
-            "purl": _ref(cast(str, row["name"]), cast(str, row["version"])),
-        }
-        for row in closure
-        if row["name"] != _ROOT_NAME
-    ]
+    components = [_component_entry(row) for row in closure if row["name"] != _ROOT_NAME]
     dependency_rows = [
         {
-            "ref": _ref(name, cast(str, normalized[name]["version"])),
+            "ref": _ref(
+                name,
+                cast(str, normalized[name]["version"]),
+                vcs=cast(dict[str, str] | None, normalized[name].get("vcs")),
+            ),
             "dependsOn": [
-                _ref(target, cast(str, normalized[target]["version"]))
+                _ref(
+                    target,
+                    cast(str, normalized[target]["version"]),
+                    vcs=cast(dict[str, str] | None, normalized[target].get("vcs")),
+                )
                 for target in edges[name]
             ],
         }
@@ -386,7 +468,7 @@ def build_environment_sbom(
     graph_identity = json.dumps(edges, sort_keys=True, separators=(",", ":"))
     serial_seed = (
         f"{wheel_hash}:{proof_hash}:{identity_json}:{graph_identity}:"
-        + ",".join(f"{row['name']}=={row['version']}" for row in closure)
+        + ",".join(_serial_version_token(row) for row in closure)
     )
     sbom = {
         "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",

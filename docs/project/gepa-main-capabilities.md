@@ -9,6 +9,14 @@ type: "reference"
 
 DSPx pins `gepa-ai/gepa` at commit `a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47` (version `0.1.4`, zero mandatory dependencies, zero `litellm`) via `[tool.uv.sources]` in `pyproject.toml` alongside `dspy==3.5.0`.
 
+## Wheel Portability & SBOM Honesty
+
+- `packages/dspx-core/pyproject.toml` declares PEP 508 `gepa>=0.1.4,<0.2.0` (without a direct git URL, which PyPI and `twine` reject and which `core_release_environment_sbom.py` forbids in wheel metadata).
+- The workspace root `pyproject.toml` (`[tool.uv.sources]`) and `uv.lock` pin exact commit `a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47`.
+- `scripts/ci/package-check.sh` verifies that every git-pinned dependency in `uv.lock` (including `gepa`) has matching PEP 610 `direct_url.json` `vcs_info.commit_id` in both Core and Forge clean installs.
+- `scripts/ci/core_release_environment_sbom.py` inspects PEP 610 `direct_url.json` and emits honest CycloneDX 1.6 VCS PURLs (`pkg:github/gepa-ai/gepa@a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47`) with canonical `dspx:vcs:{type,url,commit-id}` properties and VCS-bound `serialNumber` rather than misreporting git-sourced distributions as `pkg:pypi/gepa@0.1.4`.
+- If a standalone `dspx-core` wheel is installed outside the locked workspace against PyPI `gepa==0.1.4`, base GEPA optimization remains compatible while GEPA main-only features (`combee`, `stateless_reflection_lm`, `reflective_dataset_enricher`, `write_agent_state`, `optimize_anything`, and any main-only stopper) fail closed via `require_gepa_main_capability(...)` with actionable install guidance (`gepa @ git+https://github.com/gepa-ai/gepa.git@a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47`).
+
 ## Exposed Capabilities
 
 1. **Merge & Pareto Controls (`GEPAMergeConfig`, `GEPAFrontierConfig`)**

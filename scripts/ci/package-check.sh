@@ -32,6 +32,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/dspx-package-check.XXXXXX")"
+work_dir="$(cd -- "$work_dir" && pwd -P)"
 trap 'rm -rf "$work_dir"' EXIT INT TERM
 dist_dir="$work_dir/dist"
 core_venv_dir="$work_dir/core-venv"
@@ -70,9 +71,11 @@ uv pip install --python "$core_venv_dir/bin/python" --no-deps \
 printf '[package-check] prove installed dependency versions agree with the lock and Core metadata\n'
 "$core_venv_dir/bin/python" - "$repo_root/uv.lock" <<'PY'
 from importlib.metadata import PackageNotFoundError, distribution, distributions, version
+import json
 from pathlib import Path
 import sys
 import tomllib
+from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
@@ -82,6 +85,15 @@ with Path(sys.argv[1]).open("rb") as stream:
 locked = {
     canonicalize_name(row["name"]): row["version"] for row in lock["package"]
 }
+locked_git_commits = {}
+for row in lock["package"]:
+    source = row.get("source")
+    if isinstance(source, dict) and isinstance(source.get("git"), str):
+        git_url = source["git"]
+        _, sep, commit_id = git_url.partition("#")
+        assert sep == "#" and len(commit_id) == 40, (row["name"], git_url)
+        locked_git_commits[canonicalize_name(row["name"])] = commit_id.lower()
+assert "gepa" in locked_git_commits, "gepa must be pinned to an exact git commit in uv.lock"
 for installed in distributions():
     name = canonicalize_name(installed.metadata["Name"])
     if name == "dspx-core":
@@ -92,14 +104,38 @@ for installed in distributions():
         installed.version,
         locked[name],
     )
+    if name in locked_git_commits:
+        direct_url_raw = installed.read_text("direct_url.json")
+        assert direct_url_raw, f"git-locked distribution lacks direct_url.json: {name}"
+        direct_url = json.loads(direct_url_raw)
+        vcs_info = direct_url.get("vcs_info") or {}
+        assert vcs_info.get("vcs") == "git", (name, direct_url)
+        assert str(vcs_info.get("commit_id", "")).lower() == locked_git_commits[name], (
+            name,
+            vcs_info.get("commit_id"),
+            locked_git_commits[name],
+        )
 for name, required_version in expected.items():
     assert locked.get(name) == required_version, (name, locked.get(name))
     assert version(name) == required_version, (name, version(name))
 core = distribution("dspx-core")
 assert core.version == locked["dspx-core"], (core.version, locked["dspx-core"])
 assert SpecifierSet(core.metadata["Requires-Python"]) == SpecifierSet(">=3.13,<3.15")
-requirements = set(core.requires or ())
-assert "dspy==3.5.0" in requirements
+parsed_requirements = [Requirement(raw) for raw in (core.requires or ())]
+assert any(
+    canonicalize_name(req.name) == "dspy"
+    and req.specifier == SpecifierSet("==3.5.0")
+    and req.url is None
+    and req.marker is None
+    for req in parsed_requirements
+), parsed_requirements
+assert any(
+    canonicalize_name(req.name) == "gepa"
+    and req.specifier == SpecifierSet(">=0.1.4,<0.2.0")
+    and req.url is None
+    and req.marker is None
+    for req in parsed_requirements
+), parsed_requirements
 for forbidden in ("tryinget-dspy-lm-auth", "litellm", "dspy-ai"):
     try:
         distribution(forbidden)
@@ -167,6 +203,7 @@ uv pip install --python "$forge_venv_dir/bin/python" --no-deps \
 "$forge_venv_dir/bin/dspx-forge" --help >/dev/null
 "$forge_venv_dir/bin/python" - "$repo_root/uv.lock" <<'PY'
 from importlib.metadata import distributions, entry_points
+import json
 from pathlib import Path
 import sys
 import tomllib
@@ -177,6 +214,14 @@ with Path(sys.argv[1]).open("rb") as stream:
 locked = {
     canonicalize_name(row["name"]): row["version"] for row in lock["package"]
 }
+locked_git_commits = {}
+for row in lock["package"]:
+    source = row.get("source")
+    if isinstance(source, dict) and isinstance(source.get("git"), str):
+        git_url = source["git"]
+        _, sep, commit_id = git_url.partition("#")
+        assert sep == "#" and len(commit_id) == 40, (row["name"], git_url)
+        locked_git_commits[canonicalize_name(row["name"])] = commit_id.lower()
 for installed in distributions():
     name = canonicalize_name(installed.metadata["Name"])
     assert name in locked, f"installed distribution absent from lock: {name}"
@@ -185,6 +230,17 @@ for installed in distributions():
         installed.version,
         locked[name],
     )
+    if name in locked_git_commits:
+        direct_url_raw = installed.read_text("direct_url.json")
+        assert direct_url_raw, f"git-locked distribution lacks direct_url.json: {name}"
+        direct_url = json.loads(direct_url_raw)
+        vcs_info = direct_url.get("vcs_info") or {}
+        assert vcs_info.get("vcs") == "git", (name, direct_url)
+        assert str(vcs_info.get("commit_id", "")).lower() == locked_git_commits[name], (
+            name,
+            vcs_info.get("commit_id"),
+            locked_git_commits[name],
+        )
 scripts = {entry.name: entry.value for entry in entry_points(group="console_scripts")}
 assert scripts["dspx-forge"] == "dspx_forge.cli:main"
 PY

@@ -16,6 +16,7 @@ from dspx.services.gepa_checkpoint_custody import (
     finalize_gepa_checkpoint_receipt,
     installed_gepa_git_rev,
     prepare_gepa_run_dir,
+    require_gepa_main_capability,
 )
 from dspx.services.gepa_proposal_policy import (
     GEPAProposalConfig,
@@ -79,6 +80,7 @@ def _build_gepa_engine_config(
     proposal_kwargs = proposal_config.to_gepa_kwargs()
     reflection_strategy: Any | None = None
     if search_config.reflection.mode == "combee":
+        require_gepa_main_capability("combee")
         from gepa.proposer.reflective_mutation.combee import ComBEEReflectionLM
 
         reflection_strategy = ComBEEReflectionLM(
@@ -170,6 +172,7 @@ def run_optimize_anything(
 ) -> OptimizeAnythingResult:
     """Run GEPA optimize_anything over DSPx's typed LM layer with zero LiteLLM."""
 
+    require_gepa_main_capability("optimize_anything")
     from gepa.optimize_anything import OptimizeAnythingConfig, optimize_anything
     from dspx.provider_runtime import provider_metadata_from_instance
     from dspx.services.optimize_service import (
