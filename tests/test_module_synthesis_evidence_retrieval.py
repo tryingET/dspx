@@ -582,3 +582,99 @@ def test_retrieve_module_synthesis_evidence_reports_unavailable_oracle_lookup(
     assert bundle.oracle_index_available is False
     assert bundle.oracle_lookup_error is not None
     assert bundle.oracle_lookup_error["type"]
+
+
+def test_retrieve_module_synthesis_evidence_skips_oversized_receipts_before_read(
+    tmp_path: Path,
+) -> None:
+    oversized = tmp_path / "huge.py.meta.json"
+    oversized.write_text('{"blob": "' + ("x" * 2048) + '"}', encoding="utf-8")
+    small = tmp_path / "small.py.meta.json"
+    small.write_text('{"kind": "signature"}', encoding="utf-8")
+
+    spec = ModuleSpec(
+        name="Summarizer",
+        description="Summarizes text",
+        inputs=["text"],
+        outputs=["summary"],
+        options={"template_version": "simple-v1"},
+    )
+    bundle = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=tmp_path,
+        oracle_index_path=tmp_path / "missing.db",
+        max_receipt_bytes=512,
+    )
+
+    assert bundle.receipts_scanned == 2
+    assert any(
+        err["code"] == "receipt_too_large"
+        and err["stage"] == "stat"
+        and err["receipt_path"] == str(oversized)
+        for err in bundle.receipt_scan_errors
+    )
+
+
+def test_retrieve_module_synthesis_evidence_caps_receipt_count_newest_first(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    paths = []
+    for idx in range(5):
+        meta = tmp_path / f"r{idx}.py.meta.json"
+        meta.write_text(f'{{"idx": {idx}}}', encoding="utf-8")
+        ts = 1_700_000_000 + idx * 10
+        os.utime(meta, (ts, ts))
+        paths.append(meta)
+
+    spec = ModuleSpec(
+        name="Summarizer",
+        description="Summarizes text",
+        inputs=["text"],
+        outputs=["summary"],
+        options={"template_version": "simple-v1"},
+    )
+    bundle = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=tmp_path,
+        oracle_index_path=tmp_path / "missing.db",
+        max_receipts=2,
+    )
+
+    assert bundle.receipts_scanned == 2
+    assert bundle.receipt_scan_error_count == 0
+
+
+def test_retrieve_module_synthesis_evidence_enforces_total_byte_budget_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for idx in range(4):
+        meta = tmp_path / f"chunk{idx}.py.meta.json"
+        meta.write_text('{"pad": "' + ("a" * 300) + '"}', encoding="utf-8")
+
+    monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_RECEIPTS", "10")
+    monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_RECEIPT_BYTES", "1024")
+    monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_TOTAL_BYTES", "500")
+
+    spec = ModuleSpec(
+        name="Summarizer",
+        description="Summarizes text",
+        inputs=["text"],
+        outputs=["summary"],
+        options={"template_version": "simple-v1"},
+    )
+    bundle = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=tmp_path,
+        oracle_index_path=tmp_path / "missing.db",
+    )
+
+    assert bundle.receipts_scanned == 2
+    assert any(
+        err["code"] == "receipt_scan_budget_exceeded" and err["stage"] == "scan_budget"
+        for err in bundle.receipt_scan_errors
+    )

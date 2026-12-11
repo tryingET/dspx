@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable, Optional
+import json as _json
 import os as _os
 
 from dspx.cache import sha256_text
@@ -63,13 +64,111 @@ def module_synthesis_evidence_oracle_index_path(
 
 
 def module_synthesis_evidence_oracle_top_k() -> int:
-    raw = (_os.getenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_TOP_K") or "").strip()
-    if not raw:
-        return 5
+    return _resolve_limit(None, "DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_TOP_K", 5)
+
+
+DEFAULT_MAX_RECEIPTS_SCANNED = 200
+DEFAULT_MAX_RECEIPT_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_TOTAL_RECEIPT_BYTES = 16 * 1024 * 1024
+
+
+def _resolve_limit(explicit: int | None, env_name: str, default: int) -> int:
+    if explicit is not None and explicit > 0:
+        return explicit
+    raw = (_os.getenv(env_name) or "").strip()
     try:
-        return max(1, int(raw))
+        value = int(raw) if raw else default
     except ValueError:
-        return 5
+        return default
+    return value if value > 0 else default
+
+
+def resolve_receipt_scan_limits(
+    *,
+    max_receipts: int | None = None,
+    max_receipt_bytes: int | None = None,
+    max_total_bytes: int | None = None,
+) -> tuple[int, int, int]:
+    prefix = "DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_"
+    return (
+        _resolve_limit(max_receipts, prefix + "RECEIPTS", DEFAULT_MAX_RECEIPTS_SCANNED),
+        _resolve_limit(
+            max_receipt_bytes, prefix + "RECEIPT_BYTES", DEFAULT_MAX_RECEIPT_BYTES
+        ),
+        _resolve_limit(
+            max_total_bytes, prefix + "TOTAL_BYTES", DEFAULT_MAX_TOTAL_RECEIPT_BYTES
+        ),
+    )
+
+
+def select_bounded_receipt_paths(scan_path: Path, *, max_receipts: int) -> list[Path]:
+    if scan_path.is_file():
+        return [scan_path] if scan_path.name.endswith(".meta.json") else []
+    if not scan_path.exists():
+        return []
+    paths = list(scan_path.rglob("*.meta.json"))
+    if len(paths) <= max_receipts:
+        return sorted(paths)
+
+    def _mtime_key(p: Path) -> tuple[int, str]:
+        try:
+            return (p.stat().st_mtime_ns, str(p))
+        except OSError:
+            return (-1, str(p))
+
+    paths.sort(key=_mtime_key, reverse=True)
+    return paths[:max_receipts]
+
+
+def load_bounded_receipt_for_evidence(
+    meta_path: Path, *, max_receipt_bytes: int = DEFAULT_MAX_RECEIPT_BYTES
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
+    def _fail(
+        code: str, msg: str, stage: str, size: int = 0, **extra: Any
+    ) -> tuple[None, dict[str, Any], int]:
+        err = {
+            "receipt_path": str(meta_path),
+            "code": code,
+            "message": msg,
+            "stage": stage,
+        }
+        err.update(extra)
+        return None, err, size
+
+    try:
+        size = meta_path.stat().st_size
+        if size > max_receipt_bytes:
+            msg = f"receipt size {size} exceeds bound {max_receipt_bytes}"
+            return _fail(
+                "receipt_too_large",
+                msg,
+                "stat",
+                size_bytes=size,
+                max_bytes=max_receipt_bytes,
+            )
+        raw = meta_path.read_text(encoding="utf-8")
+    except Exception as exc:
+        return _fail(
+            "receipt_read_failed", str(exc), "read", error_type=exc.__class__.__name__
+        )
+    try:
+        loaded = _json.loads(raw)
+    except Exception as exc:
+        return _fail(
+            "receipt_invalid_json",
+            str(exc),
+            "parse",
+            size,
+            error_type=exc.__class__.__name__,
+        )
+    if not isinstance(loaded, dict):
+        return _fail(
+            "receipt_json_not_object",
+            "receipt payload is not a JSON object",
+            "parse",
+            size,
+        )
+    return loaded, None, size
 
 
 def build_unavailable_synthesis_diagnostics(

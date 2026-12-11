@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -683,48 +682,20 @@ def _request_tuple_from_request(
     )
 
 
-def _receipt_paths(scan_path: Path) -> list[Path]:
-    if scan_path.is_file():
-        return [scan_path] if scan_path.name.endswith(".meta.json") else []
-    if not scan_path.exists():
-        return []
-    return sorted(scan_path.rglob("*.meta.json"))
+def _receipt_paths(scan_path: Path, *, max_receipts: int) -> list[Path]:
+    from dspx.services.module_governance import select_bounded_receipt_paths
+
+    return select_bounded_receipt_paths(scan_path, max_receipts=max_receipts)
 
 
 def _load_receipt_for_evidence(
-    meta_path: Path,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    try:
-        raw = meta_path.read_text(encoding="utf-8")
-    except Exception as exc:
-        return None, {
-            "receipt_path": str(meta_path),
-            "code": "receipt_read_failed",
-            "message": str(exc),
-            "error_type": exc.__class__.__name__,
-            "stage": "read",
-        }
+    meta_path: Path, *, max_receipt_bytes: int
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
+    from dspx.services.module_governance import load_bounded_receipt_for_evidence
 
-    try:
-        loaded = json.loads(raw)
-    except Exception as exc:
-        return None, {
-            "receipt_path": str(meta_path),
-            "code": "receipt_invalid_json",
-            "message": str(exc),
-            "error_type": exc.__class__.__name__,
-            "stage": "parse",
-        }
-
-    if not isinstance(loaded, dict):
-        return None, {
-            "receipt_path": str(meta_path),
-            "code": "receipt_json_not_object",
-            "message": "receipt payload is not a JSON object",
-            "stage": "parse",
-        }
-
-    return loaded, None
+    return load_bounded_receipt_for_evidence(
+        meta_path, max_receipt_bytes=max_receipt_bytes
+    )
 
 
 def _extract_historical_diagnostics(
@@ -5489,6 +5460,9 @@ def retrieve_module_synthesis_evidence(
     receipts_path: Path | None = None,
     oracle_index_path: Path | None = None,
     oracle_top_k: int = 5,
+    max_receipts: int | None = None,
+    max_receipt_bytes: int | None = None,
+    max_total_bytes: int | None = None,
 ) -> ModuleSynthesisEvidenceBundle:
     request = ModuleSynthesisEvidenceRequest.from_spec(
         spec, use_signature=use_signature
@@ -5499,27 +5473,48 @@ def retrieve_module_synthesis_evidence(
         if oracle_index_path is not None
         else get_default_index_path().resolve()
     )
+    from dspx.services.module_governance import resolve_receipt_scan_limits
+
+    receipt_limit, file_byte_limit, total_byte_limit = resolve_receipt_scan_limits(
+        max_receipts=max_receipts,
+        max_receipt_bytes=max_receipt_bytes,
+        max_total_bytes=max_total_bytes,
+    )
 
     matches: list[ModuleSynthesisEvidenceMatch] = []
     receipt_scan_errors: list[dict[str, Any]] = []
     exact_match_receipt_scan_errors: list[dict[str, Any]] = []
-    receipt_paths = _receipt_paths(resolved_receipts_path)
+    receipt_paths = _receipt_paths(resolved_receipts_path, max_receipts=receipt_limit)
+    total_bytes_read = 0
+    scanned_count = 0
     for meta_path in receipt_paths:
-        receipt, receipt_load_error = _load_receipt_for_evidence(meta_path)
+        if total_bytes_read >= total_byte_limit:
+            receipt_scan_errors.append(
+                {
+                    "receipt_path": str(meta_path),
+                    "code": "receipt_scan_budget_exceeded",
+                    "message": f"receipt scan total bytes {total_bytes_read} reached bound {total_byte_limit}",
+                    "bytes_read": total_bytes_read,
+                    "max_total_bytes": total_byte_limit,
+                    "stage": "scan_budget",
+                }
+            )
+            break
+        scanned_count += 1
+        receipt, receipt_load_error, bytes_read = _load_receipt_for_evidence(
+            meta_path, max_receipt_bytes=file_byte_limit
+        )
+        total_bytes_read += bytes_read
         if receipt_load_error is not None:
             receipt_scan_errors.append(receipt_load_error)
             continue
-        if receipt is None:
+        if receipt is None or not _exact_match_request(receipt, request):
             continue
-        if not _exact_match_request(receipt, request):
-            continue
-
         receipt_issue = _exact_match_receipt_issue(meta_path, receipt)
         if receipt_issue is not None:
             receipt_scan_errors.append(receipt_issue)
             exact_match_receipt_scan_errors.append(receipt_issue)
             continue
-
         try:
             matches.append(
                 ModuleSynthesisEvidenceMatch(
@@ -5539,10 +5534,8 @@ def retrieve_module_synthesis_evidence(
             exact_match_receipt_scan_errors.append(error)
 
     matches.sort(
-        key=lambda item: _parse_created_at(item.receipt.created_at),
-        reverse=True,
+        key=lambda item: _parse_created_at(item.receipt.created_at), reverse=True
     )
-
     oracle_lookup_status, oracle_neighbors, oracle_lookup_error = (
         _retrieve_oracle_neighbors(
             request,
@@ -5550,7 +5543,6 @@ def retrieve_module_synthesis_evidence(
             oracle_top_k=oracle_top_k,
         )
     )
-
     return ModuleSynthesisEvidenceBundle(
         request=request,
         retrieval_order=(
@@ -5562,7 +5554,7 @@ def retrieve_module_synthesis_evidence(
         oracle_neighbors=oracle_neighbors,
         receipts_path=str(resolved_receipts_path),
         oracle_index_path=str(resolved_oracle_index_path),
-        receipts_scanned=len(receipt_paths),
+        receipts_scanned=scanned_count,
         oracle_query_text=request.oracle_query_text(),
         receipt_scan_errors=tuple(receipt_scan_errors),
         exact_match_receipt_scan_errors=tuple(exact_match_receipt_scan_errors),

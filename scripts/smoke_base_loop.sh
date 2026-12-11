@@ -27,6 +27,8 @@ export DSPX_CACHE_DIR="$OUT_DIR/cache"
 export DSPX_CACHE_ENABLE=1
 export DSPX_PROVIDER=stub
 export MLFLOW_ENABLE=0
+export DSPX_MODULE_SYNTHESIS_EVIDENCE_RECEIPTS_PATH="${DSPX_MODULE_SYNTHESIS_EVIDENCE_RECEIPTS_PATH:-$OUT_DIR/evidence/receipts}"
+export DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_INDEX_PATH="${DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_INDEX_PATH:-$OUT_DIR/evidence/oracle/coordinates.db}"
 
 printf '[smoke-base] root=%s\n' "$ROOT"
 printf '[smoke-base] out=%s\n' "$OUT_DIR"
