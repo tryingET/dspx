@@ -256,9 +256,9 @@ def test_generation_assumptions_preview_surfaces_pot_custom_boundaries() -> None
     }
     assert preview["capability_boundaries"]["program_of_thought"] == {
         "requested": True,
-        "sandbox": "empty",
-        "status": "empty_sandbox_boundary",
-        "boundary": "No filesystem, network, env vars, tools, or sync files are exposed.",
+        "sandbox": "not_instantiated",
+        "status": "declared_only_not_materializable",
+        "boundary": "DSPy 3.5 removed ProgramOfThought; declarations are preserved but cannot be materialized.",
     }
     assert (
         preview["capability_boundaries"]["custom_modules"]["imports_enabled"] is False
@@ -267,6 +267,26 @@ def test_generation_assumptions_preview_surfaces_pot_custom_boundaries() -> None
         item["feature"] == "custom_modules" and item["status"] == "blocked_policy_only"
         for item in preview["unsupported_or_preserved_declared_only_features"]
     )
+
+    # Even an explicit pipeline declaration cannot turn this preview into execution.
+    candidate = next(
+        c for c in preview["topology_candidates"] if c["kind"] == "ProgramOfThought"
+    )
+    declared = ProgramIntent.model_validate(
+        {
+            **intent.model_dump(),
+            **candidate["required_explicit_contract"]["intent_patch"],
+        }
+    )
+    normalized = build_program_intent_normalization(declared, source={"kind": "test"})
+    for bucket, name in [
+        ("topology_candidates", "ProgramOfThought"),
+        ("topology_candidates", "pipeline"),
+        ("features", "program_of_thought"),
+    ]:
+        classification = _support_by_name(normalized, bucket)[name]
+        assert classification["support_level"] == "descriptor_only"
+        assert classification["materialization_effects_allowed"] is False
 
 
 def test_explicit_bounded_retriever_normalization_is_not_reported_unsupported() -> None:

@@ -279,8 +279,8 @@ def _topology_plan_contract(intent: ProgramIntent) -> dict[str, Any]:
                 current_renderer = RETRIEVE_THEN_ANSWER_RENDERER
                 notes = [
                     "Explicit retrieve_then_answer topology is preserved as declared input and rendered through the bounded topology renderer.",
-                    "Only explicit bounded inline or materialization-time local_corpus_snapshot Retriever modules feeding generated Predict/ChainOfThought/ReAct/ProgramOfThought answer modules are supported in this slice.",
-                    "No live external retriever, tool binding, custom import, ranking, promotion, or external authority execution is performed; ReAct uses tools=[] and ProgramOfThought uses an empty sandbox.",
+                    "Only explicit bounded inline or materialization-time local_corpus_snapshot Retriever modules feeding generated Predict/ChainOfThought/ReAct answer modules are supported in this slice.",
+                    "No live external retriever, tool binding, custom import, ranking, promotion, or external authority execution is performed; ReAct uses tools=[].",
                 ]
             else:
                 kind = str(declared_topology.get("kind") or "pipeline")
@@ -291,8 +291,8 @@ def _topology_plan_contract(intent: ProgramIntent) -> dict[str, Any]:
                 )
                 notes = [
                     f"Explicit {kind} topology is preserved as declared input and rendered as a bounded composed program.",
-                    "Only Predict, ChainOfThought, bounded no-tool ReAct, sandboxed ProgramOfThought, explicit bounded inline Retriever modules, and materialization-time local_corpus_snapshot Retriever modules plus simple when.field/equals routing are supported in this slice.",
-                    "No topology inference, broad graph engine, live external tools/retrievers, ReAct tool binding, or ProgramOfThought filesystem/network/env/tool sandbox access is performed.",
+                    "Only Predict, ChainOfThought, bounded no-tool ReAct, explicit bounded inline Retriever modules, and materialization-time local_corpus_snapshot Retriever modules plus simple when.field/equals routing are supported in this slice.",
+                    "No topology inference, broad graph engine, live external tools/retrievers, or ReAct tool binding is performed.",
                 ]
         else:
             status = str(

@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from dspx.cache import sha256_text
 from dspx.services.program_artifact_names import PROTECTED_PROGRAM_ARTIFACT_NAMES
+from dspx.services.program_capabilities import PROGRAM_OF_THOUGHT_BOUNDARY
 from dspx.services.program_generation_preview import (
     build_generation_assumption_preview,
     preview_tokens,
@@ -301,7 +302,7 @@ def build_program_architecture_candidates(intent: ProgramIntent) -> dict[str, An
                 ]
                 limitations.append(str(exc))
                 limitations.append(
-                    "Current execution renderer materializes only bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise modules over Predict/ChainOfThought/ReAct/ProgramOfThought and explicit Retriever:inline_corpus adapters."
+                    "Current execution renderer materializes only bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise modules over Predict/ChainOfThought/ReAct and explicit Retriever:inline_corpus adapters."
                 )
                 declared_payload = deepcopy(source_payload)
             else:
@@ -316,7 +317,7 @@ def build_program_architecture_candidates(intent: ProgramIntent) -> dict[str, An
                 "Operator-declared topology is preserved as a planning candidate but is not materializable by the current renderer.",
             ]
             limitations.append(
-                "Current execution renderer materializes only bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise topologies over Predict/ChainOfThought/ReAct/ProgramOfThought and explicit Retriever:inline_corpus adapters."
+                "Current execution renderer materializes only bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise topologies over Predict/ChainOfThought/ReAct and explicit Retriever:inline_corpus adapters."
             )
             declared_payload = deepcopy(source_payload)
         candidates.append(
@@ -362,7 +363,7 @@ def build_program_architecture_candidates(intent: ProgramIntent) -> dict[str, An
                 ],
                 limitations=[
                     "Inference is deterministic and local; it is not a provider-backed architecture search.",
-                    "No arbitrary custom Python imports, tools, or external retrievers are executed; ReAct uses an empty tools list, ProgramOfThought uses an empty sandbox, and Retriever execution remains limited to explicit inline_corpus adapters.",
+                    "No arbitrary custom Python imports, tools, or external retrievers are executed; ReAct uses an empty tools list and Retriever execution remains limited to explicit inline_corpus adapters.",
                 ],
             )
         )
@@ -634,27 +635,8 @@ def verify_architecture_contract_intent(path: Path) -> dict[str, Any]:
                         f"Retriever module {module_id!r} must use inline_corpus or local_corpus_snapshot mode"
                     )
         elif primitive == "ProgramOfThought":
-            config = module.get("program_of_thought")
-            sandbox = (
-                dict(config.get("sandbox") or {}) if isinstance(config, Mapping) else {}
-            )
-            if any(
-                sandbox.get(key)
-                for key in [
-                    "read_paths",
-                    "write_paths",
-                    "env_vars",
-                    "network_access",
-                    "tools",
-                ]
-            ):
-                violations.append(
-                    f"ProgramOfThought module {module_id!r} must keep an empty sandbox"
-                )
-            if sandbox.get("sync_files"):
-                violations.append(
-                    f"ProgramOfThought module {module_id!r} must keep sync_files=false"
-                )
+            violations.append(PROGRAM_OF_THOUGHT_BOUNDARY)
+            continue
         else:
             violations.append(
                 f"contract draft module {module_id!r} primitive {primitive!r} is not a supported contract-draft primitive"

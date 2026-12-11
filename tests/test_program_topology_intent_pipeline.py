@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import importlib.util
-from importlib.metadata import version
 import json
 import subprocess
 import sys
@@ -19,6 +18,7 @@ from dspx.services.program_intent import ProgramIntent
 from dspx.services.program_service import materialize_program_from_intent
 from dspx.services.program_surfaces import render_program_code
 from dspx.services.program_topology import (
+    ProgramTopologyMaterializationError,
     render_pipeline_module_surface,
     render_pipeline_signature_surface,
 )
@@ -985,11 +985,11 @@ def test_named_bounded_topologies_materialize_as_declared_dags(
     assert check_run_receipt(root / "manifest.json.meta.json")["status"] == "ok"
 
 
-def test_program_of_thought_renderer_uses_exact_reviewed_interpreter_lifecycle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_program_of_thought_topology_is_declared_but_never_materialized(
+    tmp_path: Path,
 ) -> None:
     intent = ProgramIntent(
-        name="ProgramOfThoughtLifecycleProgram",
+        name="DeclaredProgramOfThoughtProgram",
         objective="Use bounded ProgramOfThought reasoning.",
         inputs=["question"],
         outputs=["answer"],
@@ -1014,67 +1014,21 @@ def test_program_of_thought_renderer_uses_exact_reviewed_interpreter_lifecycle(
             ],
         },
     )
-    module_code, _ = render_pipeline_module_surface(intent)
-    assert "excluded_lm_generated_runtime_code" in module_code
+    with pytest.raises(
+        ProgramTopologyMaterializationError, match="removed ProgramOfThought"
+    ):
+        render_pipeline_module_surface(intent)
 
-    (tmp_path / "signature.py").write_text(
-        "import dspy\n"
-        "class ReasonAnswer(dspy.Signature):\n"
-        "    question: str = dspy.InputField()\n"
-        "    answer: str = dspy.OutputField()\n",
-        encoding="utf-8",
-    )
-    module_path = tmp_path / "module.py"
-    module_path.write_text(module_code, encoding="utf-8")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.delitem(sys.modules, "signature", raising=False)
-    spec = importlib.util.spec_from_file_location(
-        "generated_program_of_thought_lifecycle", module_path
-    )
-    assert spec is not None and spec.loader is not None
-    generated = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generated)
-
-    instance = generated.ReasonAnswerModule()
-    assert instance._TRUSTED_LOCAL_CORE_PRODUCTION_STATUS == (
-        "excluded_lm_generated_runtime_code"
-    )
-    dspy_version = version("dspy")
-    if dspy_version in {"3.3.0", "3.3.1"}:
-        assert "interpreter_factory=lambda:" in module_code
-        assert "interpreter=dspy.PythonInterpreter" not in module_code
-        first = instance.predict._interpreter_factory()
-        second = instance.predict._interpreter_factory()
-        assert first is not second
-        interpreters = [first, second]
-    elif dspy_version == "3.1.3":
-        assert "interpreter=dspy.PythonInterpreter" in module_code
-        assert "interpreter_factory=" not in module_code
-        interpreters = [instance.predict.interpreter]
-    else:  # pragma: no cover - renderer fails closed before this branch
-        pytest.fail(f"unexpected reviewed DSPy version: {dspy_version}")
-
-    for interpreter in interpreters:
-        assert interpreter.enable_read_paths == []
-        assert interpreter.enable_write_paths == []
-        assert interpreter.enable_env_vars == []
-        assert interpreter.enable_network_access == []
-        assert interpreter.tools == {}
-        assert interpreter.sync_files is False
+    outdir = tmp_path / "program"
+    with pytest.raises(
+        ProgramTopologyMaterializationError, match="removed ProgramOfThought"
+    ):
+        materialize_program_from_intent(intent, outdir=outdir)
+    assert not outdir.exists()
 
 
-@pytest.mark.parametrize(
-    ("primitive", "expected_call", "config"),
-    [
-        ("ReAct", "dspy.ReAct", {"tools": [], "max_iters": 1}),
-        ("ProgramOfThought", "dspy.ProgramOfThought", {"max_iters": 1}),
-    ],
-)
 @pytest.mark.slow
-def test_bounded_reasoning_primitives_materialize_without_external_tools(
-    primitive: str,
-    expected_call: str,
-    config: dict[str, object],
+def test_bounded_react_materializes_without_external_tools(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1084,17 +1038,18 @@ def test_bounded_reasoning_primitives_materialize_without_external_tools(
     monkeypatch.setenv("MLFLOW_ENABLE", "0")
     module = {
         "id": "reason_answer",
-        "primitive": primitive,
+        "primitive": "ReAct",
         "signature": {
             "name": "ReasonAnswer",
             "inputs": ["question"],
             "outputs": ["answer"],
         },
-        **config,
+        "tools": [],
+        "max_iters": 1,
     }
     intent = ProgramIntent(
-        name=f"{primitive}PipelineProgram",
-        objective=f"Use bounded {primitive} reasoning to answer.",
+        name="ReActPipelineProgram",
+        objective="Use bounded ReAct reasoning to answer.",
         inputs=["question"],
         outputs=["answer"],
         topology={
@@ -1111,16 +1066,10 @@ def test_bounded_reasoning_primitives_materialize_without_external_tools(
     artifact = materialize_program_from_intent(intent, outdir=tmp_path / "program")
     root = Path(artifact.root_path)
     module_text = (root / "module.py").read_text(encoding="utf-8")
-    assert expected_call in module_text
+    assert "dspy.ReAct" in module_text
     assert "dspy.Tool" not in module_text
     assert "importlib" not in module_text
-    if primitive == "ReAct":
-        assert "tools=[]" in module_text
-    else:
-        assert "dspy.PythonInterpreter" in module_text
-        assert "enable_network_access=[]" in module_text
-        assert "sync_files=False" in module_text
-        assert "excluded_lm_generated_runtime_code" in module_text
+    assert "tools=[]" in module_text
 
     policy = json.loads(
         (root / "generated_module_policy.json").read_text(encoding="utf-8")
@@ -1130,18 +1079,13 @@ def test_bounded_reasoning_primitives_materialize_without_external_tools(
         (root / "program_capability_registry.json").read_text(encoding="utf-8")
     )
     used = {ref["primitive"]: ref for ref in registry["used_capability_refs"]}
-    assert used[primitive]["materializable"] is True
+    assert used["ReAct"]["materializable"] is True
     module_surfaces = json.loads(
         (root / "module_surfaces.json").read_text(encoding="utf-8")
     )
     surface = module_surfaces["module_surfaces"][0]
     assert surface["capability_ref"]["materializable"] is True
-    if primitive == "ReAct":
-        assert surface["capability_ref"]["runtime_binding"] == (
-            "generated_bounded_react_no_tools"
-        )
-    else:
-        assert surface["capability_ref"]["runtime_binding"] == (
-            "generated_sandboxed_program_of_thought"
-        )
+    assert surface["capability_ref"]["runtime_binding"] == (
+        "generated_bounded_react_no_tools"
+    )
     assert check_run_receipt(root / "manifest.json.meta.json")["status"] == "ok"

@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from dspx.services.program_capabilities import PROGRAM_OF_THOUGHT_BOUNDARY
 from dspx.services.program_intent import ProgramIntent
 
 _REASONING_CUES = {
@@ -129,7 +130,7 @@ def _declared_topology_materializable_now(
 ) -> bool:
     if declared_kind not in _MATERIALIZABLE_TOPOLOGY_KINDS:
         return False
-    if "ReActV2" in module_primitives:
+    if module_primitives & {"ReActV2", "ProgramOfThought"}:
         return False
     return True
 
@@ -466,8 +467,7 @@ def _contract_skeleton(kind: str, intent: ProgramIntent) -> dict[str, Any]:
                 }
             },
             "production_readiness_missing": [
-                "Keep the ProgramOfThought sandbox empty unless a future reviewed sandbox policy lands.",
-                "Run generated-module policy and receipt replay after materialization.",
+                PROGRAM_OF_THOUGHT_BOUNDARY,
             ],
         }
     return {}
@@ -616,9 +616,9 @@ def _topology_candidate_preview(
             source="objective_or_declared_primitive",
             confidence="medium",
             reason="Program-of-thought/computation cues indicate a code-reasoning candidate.",
-            materializable_now="ProgramOfThought" in declared_module_primitives,
-            renderer="sandboxed_program_of_thought_adapter",
-            boundary="ProgramOfThought uses an empty sandbox: no filesystem, network, env, tools, or synced files.",
+            materializable_now=False,
+            renderer="declared_only_policy_surface",
+            boundary=PROGRAM_OF_THOUGHT_BOUNDARY,
         )
     if token_set & _CUSTOM_MODULE_CUES or "Custom" in declared_primitives:
         add(
@@ -709,9 +709,9 @@ def _feature_boundary_preview(
         },
         "program_of_thought": {
             "requested": program_of_thought_requested,
-            "sandbox": "empty",
-            "status": "empty_sandbox_boundary",
-            "boundary": "No filesystem, network, env vars, tools, or sync files are exposed.",
+            "sandbox": "not_instantiated",
+            "status": "declared_only_not_materializable",
+            "boundary": PROGRAM_OF_THOUGHT_BOUNDARY,
         },
         "custom_modules": {
             "requested": custom_requested,

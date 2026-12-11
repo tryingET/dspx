@@ -32,7 +32,6 @@ def test_builtin_capability_registry_is_descriptor_only_and_fail_closed() -> Non
         "default": "fail_closed",
         "materializable_primitives": ["ChainOfThought", "Predict"],
         "conditional_materializable_primitives": {
-            "ProgramOfThought": "explicit bounded materializable topology module with empty PythonInterpreter sandbox only",
             "ReAct": "explicit bounded materializable topology module with tools=[] and bounded max_iters only",
             "Retriever": "explicit bounded materializable topology module with retriever.mode=inline_corpus or local_corpus_snapshot only; local snapshots are normalized into generated inline adapters during materialization",
         },
@@ -43,7 +42,7 @@ def test_builtin_capability_registry_is_descriptor_only_and_fail_closed() -> Non
         "custom_imports_are_declarations_only": True,
         "external_tools_retrievers_are_not_bound_or_executed": True,
         "react_materialization_requires_empty_tools": True,
-        "program_of_thought_uses_empty_sandbox": True,
+        "program_of_thought_allowed": False,
     }
     by_id = {item["capability_id"]: item for item in registry["builtin_capabilities"]}
     assert by_id["dspy.primitive.Predict"]["materializable"] is True
@@ -60,7 +59,7 @@ def test_builtin_capability_registry_is_descriptor_only_and_fail_closed() -> Non
     assert by_id["dspy.primitive.ReActV2"]["conditional_materializable"] is False
     assert by_id["dspy.primitive.ProgramOfThought"]["materializable"] is False
     assert (
-        by_id["dspy.primitive.ProgramOfThought"]["conditional_materializable"] is True
+        by_id["dspy.primitive.ProgramOfThought"]["conditional_materializable"] is False
     )
     assert by_id["dspy.primitive.Custom"]["materializable"] is False
     assert registry["external_retriever_readiness"] == {
@@ -273,23 +272,14 @@ def test_capability_declarations_fail_closed(capabilities: dict[str, object]) ->
         )
 
 
-@pytest.mark.parametrize(
-    ("primitive", "policy_key"),
-    [
-        ("ReAct", "react_loop_allowed"),
-        ("ProgramOfThought", "program_of_thought_allowed"),
-    ],
-)
-def test_bounded_reasoning_primitive_contracts_are_conditionally_materializable(
-    primitive: str, policy_key: str
-) -> None:
-    contract = capability_contract_for_primitive(primitive)
+def test_bounded_react_contract_is_conditionally_materializable() -> None:
+    contract = capability_contract_for_primitive("ReAct")
 
-    assert contract["capability_id"] == f"dspy.primitive.{primitive}"
+    assert contract["capability_id"] == "dspy.primitive.ReAct"
     assert contract["status"] == "conditionally_materializable_with_adapter"
     assert contract["materializable"] is False
     assert contract["conditional_materializable"] is True
-    assert contract["materialization_policy"][policy_key] is True
+    assert contract["materialization_policy"]["react_loop_allowed"] is True
     assert contract["allowed_topology_kinds"] == [
         "pipeline",
         "router",
@@ -298,6 +288,21 @@ def test_bounded_reasoning_primitive_contracts_are_conditionally_materializable(
         "generate_critique_revise",
     ]
     assert contract["effects"]["provider_called"] is False
+
+
+def test_bounded_program_of_thought_has_no_runtime_binding() -> None:
+    contract = capability_contract_for_primitive("ProgramOfThought")
+    assert contract["status"] == "declared_only_not_materializable"
+    assert contract["allowed_topology_kinds"] == []
+    assert contract["materialization_policy"]["program_of_thought_allowed"] is False
+    ref = module_capability_ref(
+        {
+            "primitive": "ProgramOfThought",
+            "program_of_thought": {"max_iters": 1, "sandbox": {}},
+        }
+    )
+    assert ref["materializable"] is False
+    assert ref["runtime_binding"] == "none"
 
 
 def test_react_v2_primitive_contract_is_experimental_declared_only() -> None:

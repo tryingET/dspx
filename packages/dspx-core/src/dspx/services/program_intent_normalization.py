@@ -500,13 +500,7 @@ def _feature_support_level(
             if "ReAct" in declared_module_primitives
             else "descriptor_only"
         )
-    if feature == "program_of_thought":
-        return (
-            "executable_local"
-            if "ProgramOfThought" in declared_module_primitives
-            else "descriptor_only"
-        )
-    if feature in {"tools", "react_v2", "custom_modules"}:
+    if feature in {"tools", "react_v2", "program_of_thought", "custom_modules"}:
         return "descriptor_only"
     status = str(boundary.get("status") or "")
     if status == "not_requested":

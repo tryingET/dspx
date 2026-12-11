@@ -63,6 +63,30 @@ def test_architecture_contract_verification_accepts_bounded_retrieve_then_answer
     ]
 
 
+def test_program_of_thought_draft_is_readable_but_fails_contract_verification(
+    tmp_path: Path,
+) -> None:
+    plan = build_program_architecture_candidates(
+        ProgramIntent(
+            name="ComputationProgram",
+            objective="Use ProgramOfThought to compute the answer.",
+            inputs=["question"],
+            outputs=["answer"],
+        )
+    )
+    drafts = write_architecture_contract_drafts(plan, tmp_path / "contracts")
+    path = next(
+        Path(row["intent_path"])
+        for row in drafts["contract_drafts"]
+        if row["candidate_id"] == "preview_programofthought_declared_only"
+    )
+    verification = verify_architecture_contract_intent(path)
+    assert verification["status"] == "failed"
+    assert verification["materialization_allowed_by_contract_verification"] is False
+    assert verification["safe_modules"] == []
+    assert any("removed ProgramOfThought" in msg for msg in verification["violations"])
+
+
 def test_architecture_contract_drafts_write_materializable_retrieve_then_answer_from_bounded_retriever(
     tmp_path: Path,
 ) -> None:

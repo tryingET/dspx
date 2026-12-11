@@ -112,7 +112,7 @@ DoD contribution:
 - keep ReAct/ReActV2 `tool_refs` visible while executable tool bindings remain disabled;
 - allow bounded local Retriever execution only for inline corpus or materialization-time local snapshots;
 - keep external/live retrievers descriptor-only;
-- allow ProgramOfThought only in empty or explicitly safe local sandbox profiles;
+- keep ProgramOfThought declaration-only on DSPy 3.5; even an empty sandbox does not enable execution;
 - record readiness/blockers in capability, module-surface, runtime-outcome, runtime-trace, and replay sidecars.
 
 ### Safe custom module references/import policy

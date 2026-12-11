@@ -13,9 +13,10 @@ import re
 PROGRAM_CAPABILITY_CONTRACT_SCHEMA = "program-capability-contract-v1"
 PROGRAM_CAPABILITY_REGISTRY_SCHEMA = "program-capability-registry-v1"
 PROGRAM_CAPABILITY_DECLARATION_SCHEMA = "program-capability-declaration-v1"
+PROGRAM_OF_THOUGHT_BOUNDARY = "DSPy 3.5 removed ProgramOfThought; declarations are preserved but cannot be materialized."
 
 _MATERIALIZABLE_PIPELINE_PRIMITIVES = {"Predict", "ChainOfThought"}
-_CONDITIONAL_PIPELINE_PRIMITIVES = {"Retriever", "ReAct", "ProgramOfThought"}
+_CONDITIONAL_PIPELINE_PRIMITIVES = {"Retriever", "ReAct"}
 _ALLOWED_TOPOLOGY_KINDS = [
     "pipeline",
     "router",
@@ -242,12 +243,6 @@ def is_pipeline_module_materializable(module: Mapping[str, Any]) -> bool:
         if not isinstance(react, Mapping):
             return False
         return react.get("tools") == [] and isinstance(react.get("max_iters"), int)
-    if primitive == "ProgramOfThought":
-        config = module.get("program_of_thought")
-        if not isinstance(config, Mapping):
-            return False
-        sandbox = config.get("sandbox")
-        return isinstance(config.get("max_iters"), int) and isinstance(sandbox, Mapping)
     if primitive == "Retriever":
         try:
             normalize_inline_retriever_config(
@@ -297,7 +292,7 @@ def _primitive_contract(primitive: str) -> dict[str, Any]:
             "react_v2_materialization_requires_explicit_opt_in": False,
             "react_v2_requires_public_dspy_react_v2": False,
             "react_v2_tool_binding_allowed": False,
-            "program_of_thought_allowed": primitive == "ProgramOfThought",
+            "program_of_thought_allowed": False,
             "provider_call_allowed_by_contract": False,
             "fail_closed_without_explicit_adapter": True,
         },
@@ -342,10 +337,6 @@ def module_capability_ref(module: Mapping[str, Any]) -> dict[str, Any]:
         materializable = True
         status = "materializable_with_empty_tools"
         runtime_binding = "generated_bounded_react_no_tools"
-    if primitive == "ProgramOfThought" and is_pipeline_module_materializable(module):
-        materializable = True
-        status = "materializable_with_empty_sandbox"
-        runtime_binding = "generated_sandboxed_program_of_thought"
     if primitive == "ReActV2":
         materializable = False
         status = "experimental_declared_only_not_materializable"
@@ -596,7 +587,6 @@ def build_program_capability_registry(intent: Any) -> dict[str, Any]:
             "conditional_materializable_primitives": {
                 "Retriever": "explicit bounded materializable topology module with retriever.mode=inline_corpus or local_corpus_snapshot only; local snapshots are normalized into generated inline adapters during materialization",
                 "ReAct": "explicit bounded materializable topology module with tools=[] and bounded max_iters only",
-                "ProgramOfThought": "explicit bounded materializable topology module with empty PythonInterpreter sandbox only",
             },
             "experimental_primitives": {
                 "ReActV2": "descriptor-only and unavailable for materialization during the typed Core cutover"
@@ -605,7 +595,7 @@ def build_program_capability_registry(intent: Any) -> dict[str, Any]:
             "custom_imports_are_declarations_only": True,
             "external_tools_retrievers_are_not_bound_or_executed": True,
             "react_materialization_requires_empty_tools": True,
-            "program_of_thought_uses_empty_sandbox": True,
+            "program_of_thought_allowed": False,
         },
         "builtin_capabilities": builtin_capability_contracts(),
         "declared_capabilities": declarations,
@@ -617,7 +607,7 @@ def build_program_capability_registry(intent: Any) -> dict[str, Any]:
         "notes": [
             "This registry is descriptor-only evidence for generated program capability boundaries.",
             "It does not import custom modules, bind live external tools/retrievers, call providers during materialization, rank candidates, promote programs, or mutate external authority.",
-            "Current materialization supports generated Predict/ChainOfThought/ReAct/ProgramOfThought primitives, explicit bounded inline Retriever adapters, and materialization-time local_corpus_snapshot Retriever adapters in bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise topologies only; ReActV2 remains descriptor-only during the typed Core cutover.",
-            "ReAct is generated only with an empty tools list; ReActV2 is not materialized; ProgramOfThought is generated only with an empty PythonInterpreter sandbox.",
+            "Current materialization supports generated Predict/ChainOfThought/ReAct primitives, explicit bounded inline Retriever adapters, and materialization-time local_corpus_snapshot Retriever adapters in bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise topologies only; ReActV2 remains descriptor-only during the typed Core cutover.",
+            "ReAct is generated only with an empty tools list; ReActV2 is not materialized; ProgramOfThought is declaration-only because DSPy 3.5 removed it.",
         ],
     }
