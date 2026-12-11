@@ -118,10 +118,11 @@ def test_predict_runtime_outcome_contract_is_declared_not_trace() -> None:
             {
                 "records_history": True,
                 "records_reasoning": True,
-                "records_tool_call_intents": False,
-                "records_tool_call_results": False,
-                "termination_reason": "finish_or_max_iters",
-                "tool_policy": "tools_empty",
+                "records_tool_call_intents": True,
+                "records_tool_call_results": True,
+                "uses_typed_submit_tool": True,
+                "termination_reason": "submit_or_forced_submit",
+                "tool_policy": "tools_empty_or_bounded_pure_local",
                 "tool_refs": {
                     "declared_tool_refs": [],
                     "tool_binding_status": "declared_refs_only_not_bound",

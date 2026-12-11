@@ -32,17 +32,15 @@ _NON_AUTHORITY = {
 
 
 def _dspy_runtime_metadata() -> dict[str, Any]:
-    for distribution in ("dspy", "dspy-ai"):
-        try:
-            version = metadata.version(distribution)
-        except metadata.PackageNotFoundError:
-            continue
-        return {
-            "distribution": distribution,
-            "version": version,
-            "prerelease": any(marker in version for marker in ("a", "b", "rc")),
-        }
-    return {"distribution": None, "version": None, "prerelease": False}
+    try:
+        version = metadata.version("dspy")
+    except metadata.PackageNotFoundError:
+        return {"distribution": None, "version": None, "prerelease": False}
+    return {
+        "distribution": "dspy",
+        "version": version,
+        "prerelease": any(marker in version for marker in ("a", "b", "rc")),
+    }
 
 
 def _effects(surface: Mapping[str, Any]) -> dict[str, bool]:
@@ -66,10 +64,11 @@ def _trace_contract_for_primitive(primitive: str) -> dict[str, Any]:
             "kind": "bounded_react_trajectory",
             "records_history": True,
             "records_reasoning": True,
-            "records_tool_call_intents": False,
-            "records_tool_call_results": False,
-            "termination_reason": "finish_or_max_iters",
-            "tool_policy": "tools_empty",
+            "records_tool_call_intents": True,
+            "records_tool_call_results": True,
+            "uses_typed_submit_tool": True,
+            "termination_reason": "submit_or_forced_submit",
+            "tool_policy": "tools_empty_or_bounded_pure_local",
         }
     if primitive == "ReActV2":
         return {

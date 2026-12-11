@@ -211,7 +211,7 @@ def test_generated_module_policy_rejects_react_v2_even_with_declared_surface() -
         "interpreter_factory=lambda: dspy.PythonInterpreter(enable_read_paths=[], enable_write_paths=[], enable_env_vars=[], enable_network_access=[], tools={}, sync_files=False)",
     ],
 )
-def test_generated_module_policy_allows_exact_program_of_thought_lifecycles(
+def test_generated_module_policy_rejects_program_of_thought_even_with_declared_surface(
     binding: str,
 ) -> None:
     surfaces = json.loads(json.dumps(MODULE_SURFACES))
@@ -222,7 +222,12 @@ def test_generated_module_policy_allows_exact_program_of_thought_lifecycles(
         module_surfaces=surfaces,
     )
 
-    assert policy["status"] == "passed"
+    assert policy["status"] == "failed"
+    assert any(
+        violation["code"] == "dspy_call_not_allowed"
+        and violation["detail"] == "dspy.ProgramOfThought"
+        for violation in policy["violations"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -255,7 +260,8 @@ def test_generated_module_policy_rejects_unreviewed_program_of_thought_lifecycle
 
     assert policy["status"] == "failed", case
     assert any(
-        violation["code"] == "unsafe_program_of_thought_call"
+        violation["code"] == "dspy_call_not_allowed"
+        and violation["detail"] == "dspy.ProgramOfThought"
         for violation in policy["violations"]
     )
 
