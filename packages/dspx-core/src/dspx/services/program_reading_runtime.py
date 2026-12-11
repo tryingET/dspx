@@ -291,7 +291,6 @@ def _worker(
                 skip_oracle_index=True,
                 capture_replay_fixture=False,
                 run_oracle_semantic=False,
-                soomfon_custody=None,
                 publication_preflight_out=None,
             )
         exclusive_write(

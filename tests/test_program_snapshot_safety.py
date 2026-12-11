@@ -1,8 +1,14 @@
+# summary: "Verifies core protected-snapshot AST safety and no-follow private file custody."
+# read_when:
+#   - "Changing protected generated-program snapshot safety or private file I/O helpers."
+
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
-from dspx.services import soomfon_evaluation_runtime as soomfon_runtime
+from dspx.services import program_snapshot_safety as snapshot_safety
 
 
 @pytest.mark.parametrize(
@@ -12,7 +18,7 @@ from dspx.services import soomfon_evaluation_runtime as soomfon_runtime
         "import os\ndef escape():\n    return os.setsid()\n",
         "from os import fork\ndef escape():\n    return fork()\n",
         "import os\ndef escape():\n    return os.__dict__['fork']()\n",
-        ("import os\ndef escape():\n    return getattr(os, ''.join(('for', 'k')))()\n"),
+        "import os\ndef escape():\n    return getattr(os, ''.join(('for', 'k')))()\n",
         (
             "import os\ndef escape():\n"
             "    dynamic = getattr\n"
@@ -30,7 +36,7 @@ from dspx.services import soomfon_evaluation_runtime as soomfon_runtime
             "    return alias(os, 'fork')()\n"
         ),
         "import os\ndef escape():\n    return os.open('/x', os.O_RDONLY)\n",
-        ("from pathlib import Path\ndef escape():\n    return Path('/x').open()\n"),
+        "from pathlib import Path\ndef escape():\n    return Path('/x').open()\n",
         (
             "import dspy\ndef escape():\n"
             "    module = dspy.__builtins__['__import__']('subprocess')\n"
@@ -103,12 +109,23 @@ from dspx.services import soomfon_evaluation_runtime as soomfon_runtime
             "    return dspy.Predict('x -> y')\n"
         ),
         (
-            "import dspy\ndef build_program():\n"
-            "    delattr.__call__(dspy, 'settings')\n"
+            "import dspy\ndef build_program():\n    delattr.__call__(dspy, 'settings')\n"
             "    return dspy.Predict('x -> y')\n"
         ),
     ],
 )
 def test_snapshot_policy_rejects_process_escape(source: str) -> None:
     with pytest.raises(ValueError, match="safety policy failed"):
-        soomfon_runtime._validate_snapshot_sources({"program": source})
+        snapshot_safety._validate_snapshot_sources({"program": source})
+
+
+def test_private_bytes_exclusive_and_stable_source_bytes(tmp_path: Path) -> None:
+    target = tmp_path / "payload.bin"
+    snapshot_safety.write_private_bytes_exclusive(target, b"hello-safe")
+    assert snapshot_safety.stable_source_bytes(target) == b"hello-safe"
+    with pytest.raises(FileExistsError):
+        snapshot_safety.write_private_bytes_exclusive(target, b"overwrite-attempt")
+    link = tmp_path / "link.bin"
+    link.symlink_to(target)
+    with pytest.raises(snapshot_safety.ProgramCustodyError, match="unavailable"):
+        snapshot_safety.stable_source_bytes(link)

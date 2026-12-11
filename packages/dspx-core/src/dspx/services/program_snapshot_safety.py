@@ -1,136 +1,210 @@
+# summary: "Enforces strict AST snapshot-source safety, candidate surface integrity, and no-follow private file I/O."
+# read_when:
+#   - "Changing protected generated-program snapshot safety, candidate surface hash checks, or private file publishing."
+
 from __future__ import annotations
 
 import ast
-import ctypes
-import importlib
-import importlib.abc
-import importlib.machinery
-import importlib.util
+import hashlib
 import os
-import signal
-import subprocess
+import secrets
 import stat
-import sys
-from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import Mapping
 from pathlib import Path
-from types import ModuleType
-from typing import Any, Iterator, Mapping
+from typing import Any
 
-from dspx.services.run_replay_service import check_run_receipt
-from dspx.services.soomfon_evaluation_contract import (
-    PROTECTED_MODULE_ATTRIBUTES,
-    protected_declared_call_names,
-)
-from dspx.services.soomfon_evaluation_schema import PROTECTED_DENIED_ATTRIBUTES
 from dspx.security import confine_path
+from dspx.services.run_replay_service import check_run_receipt
+
+_MAX_STAGE_BYTES = 32 * 1024 * 1024
+
+PROTECTED_BUILTIN_CALLS = {
+    "Exception",
+    "RuntimeError",
+    "TypeError",
+    "ValueError",
+    "all",
+    "any",
+    "bool",
+    "dict",
+    "enumerate",
+    "float",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "max",
+    "min",
+    "range",
+    "set",
+    "sorted",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "zip",
+}
+
+PROTECTED_MODULE_ATTRIBUTES = {
+    "dspy": {
+        "ChainOfThought",
+        "Example",
+        "History",
+        "InputField",
+        "Module",
+        "OutputField",
+        "Predict",
+        "Prediction",
+        "ReAct",
+        "Reasoning",
+        "Signature",
+    },
+    "dspx.tracing": set(),
+    "hashlib": {"sha256"},
+    "json": {"dumps", "loads"},
+    "os": {"getenv"},
+    "pathlib": {"Path"},
+    "typing": {
+        "Any",
+        "Callable",
+        "ClassVar",
+        "Iterable",
+        "Literal",
+        "Mapping",
+        "Optional",
+        "Protocol",
+        "Sequence",
+        "TypeAlias",
+        "TypeVar",
+        "cast",
+    },
+}
+
+PROTECTED_DENIED_ATTRIBUTES = set(
+    "LM __builtins__ __call__ __class__ __code__ __delattr__ __dict__ "
+    "__getattribute__ __getstate__ __globals__ __reduce__ __reduce_ex__ __setattr__ "
+    "__setstate__ __subclasses__ __traceback__ ag_frame call configure context "
+    "cr_frame dump_state environ f_builtins f_globals f_locals from_file from_url "
+    "getoutput getstatusoutput gi_frame glob iterdir load load_state modules parse_file "
+    "parse_raw read_bytes read_text rglob save setpriority settings setxattr sys tb_frame".split()
+)
 
 
-def create_child_runtime_directory(
-    *, raw_root_fd: int, inputs_path: Path, outdir: Path
-) -> tuple[Path, int]:
-    info = os.fstat(raw_root_fd)
-    raw_path = Path(f"/proc/self/fd/{raw_root_fd}").resolve(strict=True)
-    entries = set(os.listdir(f"/proc/self/fd/{raw_root_fd}"))
-    failures = [
-        label
-        for label, valid in (
-            ("type", stat.S_ISDIR(info.st_mode)),
-            ("owner", info.st_uid == os.geteuid()),
-            ("mode", stat.S_IMODE(info.st_mode) == 0o700),
-            ("inputs", inputs_path.parent.resolve() == raw_path),
-            ("outdir", outdir.parent.resolve() == raw_path),
-            ("entries", entries == {"inputs.json", "empty-cwd"}),
-        )
-        if not valid
-    ]
-    if failures:
-        raise ValueError(
-            "raw child custody identity drifts: "
-            + ",".join(failures)
-            + f" entries={sorted(entries)!r}"
-        )
-    os.mkdir("runtime", 0o700, dir_fd=raw_root_fd)
-    runtime_fd = os.open(
-        "runtime",
-        os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
-        dir_fd=raw_root_fd,
-    )
-    runtime_info = os.fstat(runtime_fd)
-    runtime_path = Path(f"/proc/self/fd/{runtime_fd}")
+class ProgramCustodyError(RuntimeError):
+    """Raised when a candidate file or private runtime write fails custody checks."""
+
+
+def protected_declared_call_names(tree: ast.AST) -> set[str]:
+    names = set(PROTECTED_BUILTIN_CALLS)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(
+                alias.asname or alias.name.split(".", 1)[0] for alias in node.names
+            )
+    return names
+
+
+def stable_source_bytes(path: Path, *, expected_sha256: str | None = None) -> bytes:
+    """Read a bounded regular non-symlink file and verify inode stability across read."""
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        if (
-            not stat.S_ISDIR(runtime_info.st_mode)
-            or runtime_info.st_uid != os.geteuid()
-            or stat.S_IMODE(runtime_info.st_mode) != 0o700
-            or runtime_path.resolve(strict=True) != outdir.resolve(strict=True)
-        ):
-            raise ValueError("runtime directory custody identity drifts")
-        os.fsync(runtime_fd)
-        os.fsync(raw_root_fd)
-        return runtime_path, runtime_fd
-    except Exception:
-        os.close(runtime_fd)
-        raise
-
-
-def validate_child_working_directory(*, cwd_fd: int, raw_root_fd: int) -> None:
-    cwd_info = os.fstat(cwd_fd)
-    raw_path = Path(f"/proc/self/fd/{raw_root_fd}").resolve(strict=True)
-    cwd_path = Path(f"/proc/self/fd/{cwd_fd}").resolve(strict=True)
-    current_info = os.stat(".")
-    if (
-        not stat.S_ISDIR(cwd_info.st_mode)
-        or cwd_info.st_uid != os.geteuid()
-        or stat.S_IMODE(cwd_info.st_mode) != 0o700
-        or (cwd_info.st_dev, cwd_info.st_ino)
-        != (current_info.st_dev, current_info.st_ino)
-        or cwd_path != raw_path / "empty-cwd"
-        or os.listdir(f"/proc/self/fd/{cwd_fd}")
-    ):
-        raise ValueError("child working directory custody drifts")
-
-
-def terminate_child_group(process: subprocess.Popen[bytes]) -> None:
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ProgramCustodyError("candidate source file is unavailable") from exc
     try:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        finally:
-            process.wait()
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > _MAX_STAGE_BYTES:
+            raise ProgramCustodyError("candidate source file is invalid")
+        raw = bytearray()
+        while len(raw) <= _MAX_STAGE_BYTES:
+            chunk = os.read(fd, min(65536, _MAX_STAGE_BYTES + 1 - len(raw)))
+            if not chunk:
+                break
+            raw.extend(chunk)
+        after = os.fstat(fd)
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        os.close(fd)
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+        after.st_dev,
+        after.st_ino,
+        after.st_size,
+        after.st_mtime_ns,
+    ) or len(raw) != before.st_size:
+        raise ProgramCustodyError("candidate source changed while read")
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ProgramCustodyError("candidate source hash drifted")
+    return bytes(raw)
 
 
-def assert_child_group_quiescent(process: subprocess.Popen[bytes]) -> None:
+def write_private_bytes_exclusive(path: Path, content: bytes) -> None:
+    """Publish one private file without following or replacing an existing destination."""
+
+    descriptor_parts = path.parent.parts
+    if (
+        len(descriptor_parts) == 5
+        and descriptor_parts[:4] == ("/", "proc", "self", "fd")
+        and descriptor_parts[4].isdigit()
+    ):
+        parent_fd = os.dup(int(descriptor_parts[4]))
+        parent_info = os.fstat(parent_fd)
+        if (
+            not stat.S_ISDIR(parent_info.st_mode)
+            or parent_info.st_uid != os.geteuid()
+            or stat.S_IMODE(parent_info.st_mode) != 0o700
+        ):
+            os.close(parent_fd)
+            raise ProgramCustodyError("descriptor-bound output directory is invalid")
+    else:
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+        parent_fd = os.open(path.parent, flags)
+    temporary_name = f".{path.name}.{secrets.token_hex(12)}.tmp"
+    descriptor = -1
+    published = False
     try:
-        os.killpg(process.pid, 0)
-    except ProcessLookupError:
-        return
-    raise RuntimeError("child process group outlived its leader")
-
-
-def arm_parent_death(expected_parent_pid: int) -> None:
-    if os.getppid() != expected_parent_pid:
-        raise RuntimeError("executor parent identity drifted")
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
-        raise RuntimeError("parent-death custody is unavailable")
-    if os.getppid() != expected_parent_pid:
-        raise RuntimeError("executor parent exited during custody")
-
-
-@dataclass(frozen=True)
-class SoomfonRuntimeSnapshot:
-    manifest_path: Path
-    manifest_sha256: str
-    manifest_payload: dict[str, Any]
-    receipt_sha256: str
-    runtime_inputs: dict[str, Any]
-    surface_sources: dict[str, str]
-    module_surfaces: dict[str, Any]
+        descriptor = os.open(
+            temporary_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+            dir_fd=parent_fd,
+        )
+        written = 0
+        while written < len(content):
+            count = os.write(descriptor, content[written:])
+            if count <= 0:
+                raise OSError("private runtime write made no progress")
+            written += count
+        os.fsync(descriptor)
+        os.close(descriptor)
+        descriptor = -1
+        os.link(
+            temporary_name,
+            path.name,
+            src_dir_fd=parent_fd,
+            dst_dir_fd=parent_fd,
+            follow_symlinks=False,
+        )
+        published = True
+        os.unlink(temporary_name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    except Exception:
+        if published:
+            try:
+                os.unlink(path.name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+        raise
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        try:
+            os.unlink(temporary_name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            pass
+        os.close(parent_fd)
 
 
 def verified_surface_declarations(
@@ -180,8 +254,6 @@ def verify_candidate_integrity(
         artifact_path = confine_path(candidate_root, rel_path)
         if not artifact_path.is_file():
             raise ValueError(f"program candidate artifact missing: {rel_path}")
-        import hashlib
-
         actual_hash = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
         expected_hash = declaration["content_hash"]
         if actual_hash != expected_hash:
@@ -191,41 +263,12 @@ def verify_candidate_integrity(
             )
 
 
-class _SnapshotLoader(importlib.abc.Loader):
-    def __init__(self, sources: Mapping[str, str]) -> None:
-        self._sources = sources
-
-    def exec_module(self, module: ModuleType) -> None:
-        name = module.__name__
-        source = self._sources[name]
-        filename = f"<soomfon-snapshot:{name}.py>"
-        module.__file__ = filename
-        exec(compile(source, filename, "exec"), module.__dict__)
-
-
-class _SnapshotFinder(importlib.abc.MetaPathFinder):
-    def __init__(self, sources: Mapping[str, str]) -> None:
-        self._sources = sources
-        self._loader = _SnapshotLoader(sources)
-
-    def find_spec(
-        self,
-        fullname: str,
-        path: object = None,
-        target: ModuleType | None = None,
-    ) -> importlib.machinery.ModuleSpec | None:
-        del path, target
-        if fullname not in self._sources:
-            return None
-        return importlib.util.spec_from_loader(fullname, self._loader)
-
-
 def _validate_snapshot_sources(sources: Mapping[str, str]) -> None:
     from dspx.services.program_runtime_episode import (
-        _GENERATED_SURFACE_TOP_LEVEL_NODES,
         _DENIED_GENERATED_PROGRAM_ALIAS_CALLS,
         _DENIED_GENERATED_PROGRAM_CALLS,
         _DENIED_GENERATED_PROGRAM_METHODS,
+        _GENERATED_SURFACE_TOP_LEVEL_NODES,
         _generated_surface_static_violations,
         _surface_import_roots,
     )
@@ -249,6 +292,7 @@ def _validate_snapshot_sources(sources: Mapping[str, str]) -> None:
                     target.id for target in targets if isinstance(target, ast.Name)
                 )
         surface_exports[module_name] = exported
+
     for filename, allowed_nodes in _GENERATED_SURFACE_TOP_LEVEL_NODES.items():
         module_name = filename.removesuffix(".py")
         source = sources.get(module_name)
@@ -419,33 +463,3 @@ def _validate_snapshot_sources(sources: Mapping[str, str]) -> None:
             "generated program snapshot safety policy failed: "
             + "; ".join(violations[:5])
         )
-
-
-@contextmanager
-def generated_program_module_from_snapshot(
-    snapshot: SoomfonRuntimeSnapshot,
-) -> Iterator[Any]:
-    from dspx.services.program_runtime_episode import _GENERATED_PROGRAM_IMPORT_LOCK
-    from dspx.services.python_import_guard import suppress_bytecode_writes
-
-    sources = snapshot.surface_sources
-    _validate_snapshot_sources(sources)
-    names = ("program", "module", "signature")
-    finder = _SnapshotFinder(sources)
-    with _GENERATED_PROGRAM_IMPORT_LOCK, suppress_bytecode_writes():
-        saved = {name: sys.modules.get(name) for name in names}
-        for name in names:
-            sys.modules.pop(name, None)
-        sys.meta_path.insert(0, finder)
-        try:
-            yield importlib.import_module("program")
-        finally:
-            try:
-                sys.meta_path.remove(finder)
-            except ValueError:
-                pass
-            for name in names:
-                sys.modules.pop(name, None)
-                saved_module = saved[name]
-                if saved_module is not None:
-                    sys.modules[name] = saved_module

@@ -10,4 +10,3 @@ tests/test_program_reading_runtime.py :: independent reviewer script not supplie
 tests/test_provider_outcome_receipt_consumer.py :: exact accepted owner source is an explicit local fixture :: 1
 tests/test_reading_pilot.py :: reading pilot requires the explicit offline bwrap test namespace :: 50
 tests/test_reading_pilot_verification.py :: reading pilot requires the explicit offline bwrap test namespace :: 40
-tests/test_soomfon_evaluation_provider.py :: exact AK-5070 proof venv is unavailable :: 1

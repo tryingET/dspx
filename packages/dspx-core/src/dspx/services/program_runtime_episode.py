@@ -5,7 +5,6 @@ import hashlib
 import importlib
 import json
 import os
-import re
 import sys
 import threading
 import weakref
@@ -39,16 +38,13 @@ from dspx.services.program_runtime_traces import (
     build_program_runtime_traces,
     validate_program_runtime_traces,
 )
-from dspx.services.run_replay_service import check_run_receipt
-from dspx.services.soomfon_evaluation_filesystem import (
+from dspx.services.program_snapshot_safety import (
+    _validate_snapshot_sources,
     stable_source_bytes as _stable_source_bytes,
+    verify_candidate_integrity,
     write_private_bytes_exclusive as _write_private_bytes_exclusive,
 )
-from dspx.services.soomfon_evaluation_runtime import (
-    SoomfonRuntimeSnapshot,
-    generated_program_module_from_snapshot,
-    verify_candidate_integrity,
-)
+from dspx.services.run_replay_service import check_run_receipt
 from dspx.redaction import sanitize_diagnostic_text
 
 PROGRAM_RUNTIME_EPISODE_SCHEMA = "program-runtime-episode-v1"
@@ -757,14 +753,7 @@ def _verify_generated_program_surfaces_safety(candidate_root: Path) -> None:
 def validate_generated_program_snapshot_sources(
     sources: Mapping[str, str],
 ) -> None:
-    """Apply the unchanged protected-runtime policy before materialization.
-
-    The Soomfon runtime remains the policy owner for its fixed snapshot membrane.
-    This entrypoint lets a generator profile fail before writing candidate artifacts
-    instead of discovering incompatibility only after an execution marker exists.
-    """
-
-    from dspx.services.soomfon_evaluation_runtime import _validate_snapshot_sources
+    """Apply the strict protected-snapshot AST membrane before materialization."""
 
     _validate_snapshot_sources(sources)
 
@@ -919,22 +908,7 @@ def _unavailable_provider_error(exc: Exception) -> dict[str, object]:
     }
 
 
-def _configure_provider(
-    soomfon_custody: object | None = None,
-) -> tuple[dict[str, object], object | None, object | None]:
-    if soomfon_custody is not None:
-        try:
-            from dspx.services.soomfon_evaluation_auth_provider import (
-                configure_soomfon_provider,
-            )
-
-            return configure_soomfon_provider(soomfon_custody)
-        except Exception as exc:
-            return (
-                _unavailable_provider_error(exc),
-                None,
-                getattr(__import__("dspy").settings, "lm", None),
-            )
+def _configure_provider() -> tuple[dict[str, object], object | None, object | None]:
     lm: object | None = None
     previous_lm: object | None = None
     try:
@@ -974,12 +948,6 @@ def _configure_provider(
 def _provider_effect_evidence(lm: object | None) -> dict[str, object]:
     if lm is None:
         raise ValueError("provider adapter is unavailable")
-    from dspx.services.soomfon_evaluation_auth_provider import (
-        SoomfonConfiguredProvider,
-    )
-
-    if type(lm) is SoomfonConfiguredProvider:
-        return lm.evidence()
     from dspx.dspy_typed_lm import DSPyTypedLMAdapter
     from dspx.provider_runtime import provider_effect_evidence_from_instance
 
@@ -991,13 +959,6 @@ def _provider_effect_evidence(lm: object | None) -> dict[str, object]:
 
 def _close_runtime_provider(lm: object | None, previous_lm: object | None) -> None:
     if lm is None:
-        return
-    from dspx.services.soomfon_evaluation_auth_provider import (
-        SoomfonConfiguredProvider,
-    )
-
-    if type(lm) is SoomfonConfiguredProvider:
-        lm.close()
         return
     import dspy
     from dspx.dspy_typed_lm import DSPyTypedLMAdapter
@@ -1021,23 +982,9 @@ def _close_runtime_provider(lm: object | None, previous_lm: object | None) -> No
             lm.provider.close()
 
 
-def _finalize_runtime_provider_calls(lm: object | None) -> None:
-    from dspx.services.soomfon_evaluation_auth_provider import (
-        SoomfonConfiguredProvider,
-    )
-
-    if type(lm) is SoomfonConfiguredProvider:
-        lm.finalize()
-
-
 def _receipt_provider_details(provider: Mapping[str, object]) -> dict[str, object]:
     metadata = _safe_mapping(provider.get("metadata"))
-    # run_receipts owns the generic provider-detail vocabulary and deliberately
-    # does not admit the task-local Soomfon auth path.
-    if (
-        provider.get("status") != "configured"
-        or metadata.get("schema_version") == "soomfon-dspy-lm-auth-runtime-v1"
-    ):
+    if provider.get("status") != "configured":
         return {
             "provider": "unavailable",
             "provider_family": "unavailable",
@@ -1491,75 +1438,6 @@ def _validate_provider_evidence(value: object) -> dict[str, Any]:
         raise ValueError("provider evidence status is invalid")
 
     metadata = _safe_mapping(evidence.get("metadata"))
-    if metadata.get("schema_version") == "soomfon-dspy-lm-auth-runtime-v1":
-        from dspx.services.soomfon_evaluation_owner import (
-            AUTH_PROVIDER,
-            CREDENTIAL_MODE,
-            REASONING_EFFORT,
-            REQUESTED_MODEL,
-            REQUESTED_ROUTE,
-            RESOLVED_ROUTE,
-            TIMEOUT_SECONDS,
-        )
-
-        expected = {
-            "schema_version": "soomfon-dspy-lm-auth-runtime-v1",
-            "provider": "soomfon-dspy-lm-auth",
-            "model": REQUESTED_MODEL,
-            "requested_route": REQUESTED_ROUTE,
-            "resolved_route": RESOLVED_ROUTE,
-            "auth_provider": AUTH_PROVIDER,
-            "credential_mode": CREDENTIAL_MODE,
-            "reasoning_effort": REASONING_EFFORT,
-            "num_retries": 0,
-            "cache": False,
-            "timeout_seconds": TIMEOUT_SECONDS,
-            "sync_only": True,
-            "fallback_allowed": False,
-            "health_probe_allowed": False,
-        }
-        if (
-            set(metadata)
-            != set(expected)
-            | {
-                "contract_sha256",
-                "mode",
-                "source_identity_sha256",
-                "dependency_identity_sha256",
-            }
-            or any(metadata.get(key) != item for key, item in expected.items())
-            or metadata.get("mode")
-            not in {
-                "simple",
-                "elaborate",
-                "researched",
-                "deep-research",
-                "socratic",
-                "bloom",
-            }
-        ):
-            raise ValueError("Soomfon provider runtime metadata is invalid")
-        from dspx.services.soomfon_evaluation_contract import (
-            REVIEWED_CONTRACT_SHA256,
-        )
-        from dspx.services.soomfon_evaluation_provider import (
-            validate_soomfon_provider_evidence,
-        )
-
-        if metadata.get("contract_sha256") != REVIEWED_CONTRACT_SHA256:
-            raise ValueError("Soomfon provider contract identity drifts")
-        for key in ("source_identity_sha256", "dependency_identity_sha256"):
-            value_hash = metadata.get(key)
-            if (
-                not isinstance(value_hash, str)
-                or re.fullmatch(r"[0-9a-f]{64}", value_hash) is None
-            ):
-                raise ValueError("Soomfon provider artifact identity is invalid")
-        validate_soomfon_provider_evidence(
-            _safe_mapping(evidence.get("effect_evidence")),
-            mode=str(metadata["mode"]),
-        )
-        return evidence
     if set(metadata) != {
         "provider",
         "model",
@@ -2122,7 +2000,6 @@ def run_program_runtime_episode(
     retention_class: str | None = None,
     capture_replay_fixture: bool = False,
     run_oracle_semantic: bool = False,
-    soomfon_custody: object | None = None,
     image_execution: object | None = None,
 ) -> dict[str, Any]:
     if image_execution is not None:
@@ -2136,8 +2013,7 @@ def run_program_runtime_episode(
             capture_replay_fixture=capture_replay_fixture,
             plain=contract_mode == "none"
             and not run_oracle_semantic
-            and publication_preflight_out is None
-            and soomfon_custody is None,
+            and publication_preflight_out is None,
         )
     if contract_mode not in CONTRACT_MODES:
         raise ValueError(
@@ -2160,42 +2036,17 @@ def run_program_runtime_episode(
     source_manifest_path = manifest_path.expanduser().resolve()
     manifest_raw = _stable_source_bytes(source_manifest_path)
     manifest_hash = hashlib.sha256(manifest_raw).hexdigest()
-    from dspx.services.soomfon_evaluation_custody import (
-        SoomfonRuntimeCustody,
-        validate_runtime_custody,
-    )
-
-    if soomfon_custody is not None and not isinstance(
-        soomfon_custody, SoomfonRuntimeCustody
-    ):
-        raise ValueError("Soomfon runtime custody object is invalid")
-    snapshot = validate_runtime_custody(
-        manifest_path=source_manifest_path,
-        manifest_sha256=manifest_hash,
-        inputs_path=inputs_path.expanduser().resolve(),
-        outdir=outdir.expanduser().resolve(),
-        custody=soomfon_custody,
-    )
     candidate_root = source_manifest_path.parent
     candidate_receipt_path = source_manifest_path.with_name(
         f"{source_manifest_path.name}.meta.json"
     )
-    runtime_snapshot: SoomfonRuntimeSnapshot | None = None
-    if snapshot is None:
-        manifest_payload = json.loads(manifest_raw)
-        if not isinstance(manifest_payload, Mapping):
-            raise ValueError("program manifest must contain a JSON object")
-        manifest = _validated_manifest(manifest_payload)
-        verify_candidate_integrity(source_manifest_path, manifest)
-        candidate_receipt_hash = _sha256_file(candidate_receipt_path)
-        runtime_inputs = _load_inputs(inputs_path)
-    elif isinstance(snapshot, SoomfonRuntimeSnapshot):
-        runtime_snapshot = snapshot
-        manifest = snapshot.manifest_payload
-        candidate_receipt_hash = snapshot.receipt_sha256
-        runtime_inputs = snapshot.runtime_inputs
-    else:
-        raise ValueError("Soomfon runtime snapshot is invalid")
+    manifest_payload = json.loads(manifest_raw)
+    if not isinstance(manifest_payload, Mapping):
+        raise ValueError("program manifest must contain a JSON object")
+    manifest = _validated_manifest(manifest_payload)
+    verify_candidate_integrity(source_manifest_path, manifest)
+    candidate_receipt_hash = _sha256_file(candidate_receipt_path)
+    runtime_inputs = _load_inputs(inputs_path)
     manifest_identity = _manifest_identity(manifest)
     materialized_runtime_inputs = _materialize_runtime_inputs(
         runtime_inputs, inputs_path=inputs_path
@@ -2249,11 +2100,9 @@ def run_program_runtime_episode(
         )
     if descriptor_bound_root:
         root = requested_root
-    elif runtime_snapshot is None:
+    else:
         root = resolved_root
         root.mkdir(parents=True, exist_ok=True)
-    else:
-        raise ValueError("protected runtime output is not descriptor-bound")
     _write_private_json_exclusive(
         root / "runtime_inputs.json", {"inputs": runtime_inputs}
     )
@@ -2265,9 +2114,7 @@ def run_program_runtime_episode(
         replay_fixture_hash = _sha256_file(replay_fixture_path)
 
     manifest_intent = _safe_mapping(manifest.get("intent"))
-    provider, provider_adapter, previous_lm = _configure_provider(
-        soomfon_custody if runtime_snapshot is not None else None
-    )
+    provider, provider_adapter, previous_lm = _configure_provider()
     observed: dict[str, object] = {}
     notes: list[str] = []
     error: dict[str, str] | None = None
@@ -2284,24 +2131,11 @@ def run_program_runtime_episode(
                 "provider configuration unavailable",
             )
             raise RuntimeError(f"provider configuration unavailable: {message}")
-        program_context = (
-            generated_program_module_from_snapshot(runtime_snapshot)
-            if runtime_snapshot is not None
-            else _generated_program_module(candidate_root)
-        )
-        with program_context as program_module:
+        with _generated_program_module(candidate_root) as program_module:
             spec = program_module.io_spec()
             spec_inputs = [str(item) for item in spec.get("inputs") or []]
             spec_outputs = [str(item) for item in spec.get("outputs") or []]
-            if runtime_snapshot is not None and (
-                spec_inputs != input_fields or spec_outputs != output_fields
-            ):
-                raise ValueError("protected runtime IO spec drifts from manifest")
             input_fields, output_fields = spec_inputs, spec_outputs
-            if runtime_snapshot is not None and any(
-                len(Path(name).parts) != 1 for name in output_fields
-            ):
-                raise ValueError("protected runtime output field path is invalid")
             intent_summary = dict(program_module.intent_summary())
             missing_inputs = [
                 name for name in input_fields if name not in runtime_inputs
@@ -2315,7 +2149,6 @@ def run_program_runtime_episode(
             prediction = program(
                 **{name: materialized_runtime_inputs[name] for name in input_fields}
             )
-            _finalize_runtime_provider_calls(provider_adapter)
             captured_trace = getattr(program, "_last_runtime_trace", None)
             if isinstance(captured_trace, Mapping):
                 runtime_trace = {
@@ -2411,13 +2244,9 @@ def run_program_runtime_episode(
 
     module_surfaces_path = candidate_root / "module_surfaces.json"
     module_surfaces = (
-        runtime_snapshot.module_surfaces
-        if runtime_snapshot is not None
-        else (
-            _load_json_object(module_surfaces_path, label="program module surfaces")
-            if module_surfaces_path.exists()
-            else {"module_surfaces": []}
-        )
+        _load_json_object(module_surfaces_path, label="program module surfaces")
+        if module_surfaces_path.exists()
+        else {"module_surfaces": []}
     )
     runtime_trace_intent = SimpleNamespace(
         name=str(intent_summary.get("name") or ""),
@@ -2544,7 +2373,7 @@ def run_program_runtime_episode(
         },
         outcome="success" if status in _OK_RUNTIME_STATUSES else "failure",
     )
-    if runtime_snapshot is None and not descriptor_bound_root:
+    if not descriptor_bound_root:
         runtime_receipt_path = write_run_receipt(runtime_episode_path, receipt)
     else:
         runtime_receipt_path = runtime_episode_path.with_name(

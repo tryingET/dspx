@@ -51,7 +51,6 @@ from dspx.cli.commands import (
     program_architect_app,
     oracle_app,
     signature_app,
-    soomfon_evaluation_app,
     mermaid_app,
     openapi_app,
     web_app,
@@ -73,7 +72,6 @@ adapters_app.add_typer(adapters_dataset_app, name="dataset", help="Dataset adapt
 adapters_app.add_typer(adapters_eval_app, name="eval", help="Evaluation helpers")
 app.add_typer(cache_app, name="cache", help="Inspect and manage the on-disk cache")
 app.add_typer(optimize_app, name="optimize", help="Program optimization (GEPA, etc.)")
-app.add_typer(soomfon_evaluation_app, name="soomfon", help="Soomfon evaluation")
 app.add_typer(run_app, name="run", help="Replay/explain operations")
 app.add_typer(
     program_refine_app,
