@@ -10,17 +10,11 @@ import ipaddress
 import json
 import math
 import re
-from typing import Final
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from .lm15_openai_codec import (
-    OpenAIResponseValidationError as _ResponseFailure,
-    openai_chat_request_payload,
-    parse_openai_chat_response,
-)
-from .lm15_parts import ProviderContentSummary, ProviderRefusalPart
 from .policy import (
     allow_network_mutate,
     check_capability,
@@ -36,6 +30,21 @@ from .provider_contract import (
     ProviderResult,
     requested_model_for_event,
 )
+
+if TYPE_CHECKING:
+    from .lm15_openai_codec import (
+        OpenAIResponseValidationError as _ResponseFailure,  # noqa: F401
+    )
+    from .lm15_parts import ProviderContentSummary, ProviderRefusalPart
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_ResponseFailure":
+        from .lm15_openai_codec import OpenAIResponseValidationError
+
+        return OpenAIResponseValidationError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _PROVIDER_KIND: Final = "openai-compatible"
 _FAILURE_MESSAGE: Final = "DSPx openai-compatible provider invocation failed"
@@ -239,6 +248,11 @@ class OpenAICompatibleProvider:
                 disposition=EffectDisposition.COMPLETED_FAILURE,
             )
 
+        from .lm15_openai_codec import (
+            OpenAIResponseValidationError as _ResponseFailure,
+            parse_openai_chat_response,
+        )
+
         try:
             parsed = parse_openai_chat_response(body, expected_model=self.model)
         except _ResponseFailure as exc:
@@ -281,9 +295,14 @@ class OpenAICompatibleProvider:
             dispatch_count=1,
             disposition=disposition,
         )
-        extra_parts = (
-            (ProviderRefusalPart(text=parsed.refusal),) if parsed.refusal else ()
-        )
+        if parsed.refusal:
+            from .lm15_parts import ProviderRefusalPart
+
+            extra_parts: tuple[ProviderRefusalPart, ...] = (
+                ProviderRefusalPart(text=parsed.refusal),
+            )
+        else:
+            extra_parts = ()
         return ProviderResult(
             text=parsed.text,
             model=self.model,
@@ -324,6 +343,8 @@ class OpenAICompatibleProvider:
     def _request_payload_with_summary(
         self, request: ProviderRequest
     ) -> tuple[dict[str, object], ProviderContentSummary]:
+        from .lm15_openai_codec import openai_chat_request_payload
+
         return openai_chat_request_payload(request, model=self.model)
 
     def _request_payload(self, request: ProviderRequest) -> dict[str, object]:
@@ -331,6 +352,11 @@ class OpenAICompatibleProvider:
         return payload
 
     def _validated_response(self, body: bytes) -> tuple[str, dict[str, int], str]:
+        from .lm15_openai_codec import (
+            OpenAIResponseValidationError as _ResponseFailure,
+            parse_openai_chat_response,
+        )
+
         parsed = parse_openai_chat_response(body, expected_model=self.model)
         if parsed.tool_calls or parsed.refusal is not None:
             raise _ResponseFailure(parsed.observed_model)

@@ -15,7 +15,6 @@ from dspy.lm15 import (
     UnsupportedFeatureError as LMUnsupportedFeatureError,
 )
 
-from .lm15_translation import lm15_request_to_provider
 from .openai_compatible_provider import OpenAICompatibleProvider
 from .provider_contract import (
     EffectDisposition,
@@ -370,6 +369,8 @@ class DSPyTypedLMAdapter(BaseLM):
             )
 
     def _provider_request(self, request: LMRequest) -> ProviderRequest:
+        from .lm15_translation import lm15_request_to_provider
+
         provider_request, _ = lm15_request_to_provider(
             request,
             expected_model=self.model,

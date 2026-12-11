@@ -102,14 +102,20 @@ _HISTORICAL_RUNNER_SHA256 = (
 # c617826c (roles/backend), c9a52177 (provider), AK6607/AK6760 typed image
 # transport (typed LM, provider contract/registry/stub, provider), AK6812 chain-free
 # registry replay-fixture refusal, AK10170/AK10173/AK10175 DSPy 3.5 native lm15
-# migration (typed LM, provider contract/registry, oracle semantic backend), and
-# AK10226 oracle semantic backend LMTransportError unwrapping/size trim. Synthetic
-# characterization ONLY: these fixed current bytes confer no live eligibility or
-# production repin.
+# migration (typed LM, provider contract/registry, oracle semantic backend),
+# AK10226 oracle semantic backend LMTransportError unwrapping/size trim, and
+# AK10239 (f3d10109) Wave 3 DSPy 3.5 XMLAdapter / native Reasoning / rich lm15
+# content parts (capabilities, typed LM, provider contract/registry/stub,
+# openai-compatible provider). Synthetic characterization ONLY: these fixed
+# current bytes confer no live eligibility or production repin.
 _CURRENT_SOURCE_DELTAS = {
+    "packages/dspx-core/src/dspx/capabilities.py": (
+        "135dd98c17477112dbbf7a4090a068c60a8dc54f5fd825ab73928bdc64dc7bc1",
+        "45eaef04196bac57a5c2812d9a5480b3042aa917ca576c4618d196d00bbd5014",
+    ),
     "packages/dspx-core/src/dspx/dspy_typed_lm.py": (
         "b4b4127ac151e8fbb6b039d7679cf2169244a37b8fa11e5573843e5b8c64b6f1",
-        "3f8f1a28fc9a169d11f84d6f0590c3ff5a0e06cd7bd57c2c235ed9fc2ad12685",
+        "7b8bfaca86f9a846a2d70ad4a07b5f85f5c66cfd327524cfcd3298b42f63bbfb",
     ),
     "packages/dspx-core/src/dspx/model_roles.py": (
         "a7a4dc03afcbc2726d62ab4b11b951bf8d32c069652d34423c3ec08e751015a2",
@@ -117,15 +123,15 @@ _CURRENT_SOURCE_DELTAS = {
     ),
     "packages/dspx-core/src/dspx/openai_compatible_provider.py": (
         "df4ed50f569b4e04757592468a7f908f940b8629eef796932423357b688e5241",
-        "7cb023dbc1d09afe6e26a2998491c20ba9b9a64f72b960294754460c006b15f3",
+        "86fd26650b3f6322cdfd4e88d2e84ed9081d6d8896367c7b700c7b7857ed2a1d",
     ),
     "packages/dspx-core/src/dspx/provider_contract.py": (
         "b16640fda28a0b8c6188a3781879d44ee4091e27b7968dce6e57e65e7d5f0fb7",
-        "ce074bc2d01567ebf82af9555aa70e13fc2b9b3a3965d830e3c615b585b24839",
+        "13358b5ddbc7bdcb6128681564759b06e7629e50c75646cea116ee9c677647ac",
     ),
     "packages/dspx-core/src/dspx/provider_registry.py": (
         "237fa4d9aa1b153bc3ccf45f5676c29b3efcac4ae32575e1935557a34361a6cb",
-        "85fc0ca7ea7a0aeb0ea6a6f310a0aeeb2e72a877a40ce5904d5d66865b96acf2",
+        "7d294509f7c2ba755688742db00f44ab6c14591fa9c64d21cbecd9a23c33baa3",
     ),
     "packages/dspx-core/src/dspx/services/program_oracle_semantic_backend.py": (
         "ba4c983f12f478f58ef17590b22a68ee241fa8a249f79918de8a2622f6dc60f2",
@@ -133,7 +139,7 @@ _CURRENT_SOURCE_DELTAS = {
     ),
     "packages/dspx-core/src/dspx/stub_provider.py": (
         "30d17deba346b69982451448c5bb6c368584a31829e0b708e6f2480271c26e6d",
-        "21c9da18e501007dbb51d2e14f2f1627469a6a5299bd0e08637c13d25036b470",
+        "9910047da0e5a91e838a31f598102715276f160a2d2ce270c9169fff6893908f",
     ),
 }
 

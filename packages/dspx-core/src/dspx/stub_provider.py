@@ -6,17 +6,8 @@ from __future__ import annotations
 
 from collections import deque
 from _thread import RLock as ReentrantLock
-from typing import Final, cast
+from typing import TYPE_CHECKING, Final, cast
 
-from .lm15_parts import (
-    ProviderContentSummary,
-    ProviderMediaPart,
-    ProviderRichMessage,
-    ProviderThinkingPart,
-    ProviderToolCallPart,
-    ProviderToolResultPart,
-    validate_rich_provider_request,
-)
 from .provider_contract import (
     EffectDisposition,
     ProviderAttemptEvent,
@@ -26,6 +17,13 @@ from .provider_contract import (
     ProviderResult,
     ProviderTextPart,
 )
+
+if TYPE_CHECKING:
+    from .lm15_parts import (
+        ProviderContentSummary,
+        ProviderRichMessage,
+        ProviderToolCallPart,
+    )
 
 _STATE_SCHEMA: Final = "dspx-provider-state-v1"
 _PROVIDER_KIND: Final = "stub"
@@ -55,8 +53,13 @@ class StubProvider:
             or len(explicit_reasoning) > 1_000_000
         ):
             raise ValueError("explicit stub reasoning exceeds the size bound")
-        if any(type(call) is not ProviderToolCallPart for call in explicit_tool_calls):
-            raise TypeError("explicit stub tool calls must be ProviderToolCallPart")
+        if explicit_tool_calls:
+            from .lm15_parts import ProviderToolCallPart
+
+            if any(
+                type(call) is not ProviderToolCallPart for call in explicit_tool_calls
+            ):
+                raise TypeError("explicit stub tool calls must be ProviderToolCallPart")
         self._model = model
         self._explicit_response_text = explicit_response_text
         self._explicit_reasoning = explicit_reasoning
@@ -137,6 +140,8 @@ class StubProvider:
             else "<invalid>"
         )
         try:
+            from .lm15_parts import validate_rich_provider_request
+
             content_summary = validate_rich_provider_request(
                 request, expected_model=self.model
             )
@@ -246,6 +251,14 @@ class StubProvider:
     def _render_message(message: ProviderMessage | ProviderRichMessage) -> str:
         if type(message) is ProviderMessage:
             return message.text
+        from .lm15_parts import (
+            ProviderMediaPart,
+            ProviderRichMessage,
+            ProviderThinkingPart,
+            ProviderToolCallPart,
+            ProviderToolResultPart,
+        )
+
         rich = cast(ProviderRichMessage, message)
         fragments: list[str] = []
         for part in rich.parts:
@@ -270,7 +283,7 @@ class StubProvider:
     @classmethod
     def _render(cls, request: ProviderRequest) -> str:
         messages = cast(
-            tuple[ProviderMessage | ProviderRichMessage, ...], request.messages
+            "tuple[ProviderMessage | ProviderRichMessage, ...]", request.messages
         )
         if len(messages) == 1 and messages[0].role == "user":
             return f"stub: {cls._render_message(messages[0])}"

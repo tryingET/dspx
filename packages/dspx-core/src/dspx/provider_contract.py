@@ -6,21 +6,54 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Callable, Mapping, Protocol, runtime_checkable, cast
-
-from .lm15_parts import (
-    FinishReason as FinishReason,
-    ProviderContentSummary as ProviderContentSummary,
-    ProviderMediaPart as ProviderMediaPart,
-    ProviderReasoningConfig as ProviderReasoningConfig,
-    ProviderRefusalPart as ProviderRefusalPart,
-    ProviderRichMessage as ProviderRichMessage,
-    ProviderThinkingPart as ProviderThinkingPart,
-    ProviderToolCallPart as ProviderToolCallPart,
-    ProviderToolChoice as ProviderToolChoice,
-    ProviderToolResultPart as ProviderToolResultPart,
-    ProviderToolSpec as ProviderToolSpec,
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Mapping,
+    Protocol,
+    cast,
+    runtime_checkable,
 )
+
+if TYPE_CHECKING:
+    from .lm15_parts import (
+        FinishReason as FinishReason,
+        ProviderContentSummary as ProviderContentSummary,
+        ProviderMediaPart as ProviderMediaPart,
+        ProviderReasoningConfig as ProviderReasoningConfig,
+        ProviderRefusalPart as ProviderRefusalPart,
+        ProviderRichMessage as ProviderRichMessage,
+        ProviderThinkingPart as ProviderThinkingPart,
+        ProviderToolCallPart as ProviderToolCallPart,
+        ProviderToolChoice as ProviderToolChoice,
+        ProviderToolResultPart as ProviderToolResultPart,
+        ProviderToolSpec as ProviderToolSpec,
+    )
+
+_LAZY_LM15_EXPORTS = frozenset(
+    {
+        "FinishReason",
+        "ProviderContentSummary",
+        "ProviderMediaPart",
+        "ProviderReasoningConfig",
+        "ProviderRefusalPart",
+        "ProviderRichMessage",
+        "ProviderThinkingPart",
+        "ProviderToolCallPart",
+        "ProviderToolChoice",
+        "ProviderToolResultPart",
+        "ProviderToolSpec",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_LM15_EXPORTS:
+        from . import lm15_parts
+
+        return getattr(lm15_parts, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class EffectDisposition(StrEnum):

@@ -8,7 +8,7 @@ import base64
 from collections.abc import Iterator
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import dspy
 from dspy.lm15 import (
@@ -771,8 +771,9 @@ def test_image_custody_lm_remains_strictly_isolated_from_rich_wave3_flags() -> N
     assert lm.enable_multimodal is False
     assert lm.supports_function_calling is False
     assert lm.supports_reasoning is False
-    assert lm.engine.supported_params == frozenset()
-    assert lm.engine.supported_tool_result_media == frozenset()
+    engine = cast(Any, lm.engine)
+    assert engine.supported_params == frozenset()
+    assert engine.supported_tool_result_media == frozenset()
 
 
 def test_registry_metadata_and_run_receipt_lm15_context(
@@ -836,5 +837,5 @@ def test_registry_metadata_and_run_receipt_lm15_context(
         assert receipt["lm15_context"]["schema_version"] == "dspx-lm15-receipt-v1"
         assert receipt["lm15_context"]["adapter_class"] == "DSPxXMLAdapter"
     finally:
-        soma_lm.provider.close()
-        configured_lm.provider.close()
+        cast(Any, soma_lm.provider).close()
+        cast(Any, configured_lm.provider).close()
