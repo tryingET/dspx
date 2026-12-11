@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 import dspy
 import pytest
@@ -66,8 +66,10 @@ def test_extract_save_load_apply_roundtrip_multi_predictor_with_demos_and_fields
     tmp_path: Path,
 ) -> None:
     compiled = _TwoStageModule()
+    direct_sig = compiled.direct.signature
+    assert direct_sig is not None
     compiled.direct.signature = (
-        compiled.direct.signature.with_instructions("Optimized direct instruction.")
+        direct_sig.with_instructions("Optimized direct instruction.")
         .with_updated_fields("question", prefix="Q:", desc="Updated question desc")
         .with_updated_fields("answer", prefix="A:", desc="Updated answer desc")
     )
@@ -77,10 +79,10 @@ def test_extract_save_load_apply_roundtrip_multi_predictor_with_demos_and_fields
         ),
         {"question": "3+3?", "answer": "6"},
     ]
-    compiled.reasoned.predict.signature = (
-        compiled.reasoned.predict.signature.with_instructions(
-            "Optimized chain-of-thought instruction."
-        )
+    reasoned_sig = compiled.reasoned.predict.signature
+    assert reasoned_sig is not None
+    compiled.reasoned.predict.signature = reasoned_sig.with_instructions(
+        "Optimized chain-of-thought instruction."
     )
 
     out_dir = tmp_path / "gepa-out"
@@ -105,13 +107,17 @@ def test_extract_save_load_apply_roundtrip_multi_predictor_with_demos_and_fields
     fresh = _TwoStageModule()
     apply_gepa_state(fresh, state)
 
-    assert fresh.direct.signature.instructions == "Optimized direct instruction."
-    assert fresh.direct.signature.fields["question"].json_schema_extra["prefix"] == "Q:"
-    assert (
-        fresh.direct.signature.fields["question"].json_schema_extra["desc"]
-        == "Updated question desc"
-    )
-    assert fresh.direct.signature.fields["answer"].json_schema_extra["prefix"] == "A:"
+    fresh_direct_sig = fresh.direct.signature
+    assert fresh_direct_sig is not None
+    assert fresh_direct_sig.instructions == "Optimized direct instruction."
+    q_extra = fresh_direct_sig.fields["question"].json_schema_extra
+    a_extra = fresh_direct_sig.fields["answer"].json_schema_extra
+    assert isinstance(q_extra, dict) and isinstance(a_extra, dict)
+    q_map = cast(dict[str, Any], q_extra)
+    a_map = cast(dict[str, Any], a_extra)
+    assert q_map["prefix"] == "Q:"
+    assert q_map["desc"] == "Updated question desc"
+    assert a_map["prefix"] == "A:"
     assert len(fresh.direct.demos) == 2
     assert fresh.direct.demos[0].toDict() == {
         "base": "kept",
@@ -120,10 +126,9 @@ def test_extract_save_load_apply_roundtrip_multi_predictor_with_demos_and_fields
     }
     assert sorted(fresh.direct.demos[0].inputs().keys()) == ["base", "question"]
     assert fresh.direct.demos[1].toDict() == {"question": "3+3?", "answer": "6"}
-    assert (
-        fresh.reasoned.predict.signature.instructions
-        == "Optimized chain-of-thought instruction."
-    )
+    fresh_reasoned_sig = fresh.reasoned.predict.signature
+    assert fresh_reasoned_sig is not None
+    assert fresh_reasoned_sig.instructions == "Optimized chain-of-thought instruction."
 
 
 def test_extract_gepa_state_rejects_flex_submodule_and_non_json_demo() -> None:
@@ -261,7 +266,7 @@ def test_load_gepa_program_enforces_trusted_root_and_source_hash(
         _import_program_module,
     )
 
-    student = _build_student(_import_program_module(program_path))
+    student = cast(Any, _build_student(_import_program_module(program_path)))
     student.predict.signature = student.predict.signature.with_instructions(
         "Be exact and concise."
     )
@@ -432,8 +437,8 @@ def test_foundry_closure_optimizer_accepts_pickle_free_and_rejects_mixed_pickle(
     )
     if services_dir not in sys.path:
         sys.path.insert(0, services_dir)
-    import program_foundry_closure_gepa as closure_gepa
-    import program_foundry_closure_io as closure_io
+    closure_gepa = importlib.import_module("program_foundry_closure_gepa")
+    closure_io = importlib.import_module("program_foundry_closure_io")
 
     class _FakeSnapshot:
         def __init__(self, root: Path, files: dict[str, bytes]) -> None:

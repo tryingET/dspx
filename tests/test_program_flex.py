@@ -183,9 +183,9 @@ def test_flex_state_v1_roundtrip_and_tamper_resistance(tmp_path: Path) -> None:
             return self.flex(question=question)
 
     prog = CompositeProgram()
-    prog.header.signature = prog.header.signature.with_instructions(
-        "Verified header instruction."
-    )
+    header_sig = prog.header.signature
+    assert header_sig is not None
+    prog.header.signature = header_sig.with_instructions("Verified header instruction.")
     out_dir = tmp_path / "flex_state"
     manifest = save_flex_state(
         prog,
@@ -207,9 +207,13 @@ def test_flex_state_v1_roundtrip_and_tamper_resistance(tmp_path: Path) -> None:
     assert loaded_state["contains_sandboxed_module_src"] is True
 
     fresh = CompositeProgram()
-    fresh.header.signature = fresh.header.signature.with_instructions("stale")
+    fresh_sig = fresh.header.signature
+    assert fresh_sig is not None
+    fresh.header.signature = fresh_sig.with_instructions("stale")
     apply_flex_state(fresh, loaded_state, allow_flex=True)
-    assert fresh.header.signature.instructions == "Verified header instruction."
+    updated_sig = fresh.header.signature
+    assert updated_sig is not None
+    assert updated_sig.instructions == "Verified header instruction."
     assert fresh.flex.module_src == SAFE_FLEX_SRC
 
     # Tampered module_src inside saved JSON MUST fail closed!
