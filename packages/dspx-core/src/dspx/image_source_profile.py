@@ -62,7 +62,7 @@ def image_module_code(code: str) -> str:
                     (
                         statement.lineno - 1,
                         statement.end_lineno,
-                        f"        {target} = dspy.ChainOfThought({arguments}) if use_cot else dspy.Predict({arguments})\n",
+                        f"        {target} = dspy.ChainOfThought({arguments}, rationale_field_type=str) if use_cot else dspy.Predict({arguments})\n",
                     )
                 )
     require(bool(edits), "image_privacy")
@@ -138,10 +138,7 @@ def check_signature(context, signature, inputs: dict | None) -> None:
         "signature_input_shape",
     )
     for name, info in signature.fields.items():
-        if name == "reasoning" and info.annotation is getattr(dspy, "Reasoning", None):
-            pass
-        else:
-            require(valid_annotation(info.annotation), "signature_input_shape")
+        require(valid_annotation(info.annotation), "signature_input_shape")
         plain_text(name)
         if info.description:
             plain_text(info.description)

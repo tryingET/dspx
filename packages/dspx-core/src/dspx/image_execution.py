@@ -170,18 +170,16 @@ def _prepare(
         context.input_raw,
     )
     active.context = context
-    formatted = active.formatter.format(signature, [], context.materialized())
+    system_text, messages = active.formatter.format(
+        signature, [], context.materialized()
+    )
     preview = RequestPreview({"model": model, "limits": ceilings}, context)
-    ports = []
+    ports = (
+        [ProviderPartsMessage("system", (ProviderTextPart(system_text),))]
+        if system_text is not None
+        else []
+    )
     cursor = 0
-    if isinstance(formatted, tuple) and len(formatted) == 2:
-        system_text, messages = formatted
-        if system_text is not None:
-            ports.append(
-                ProviderPartsMessage("system", (ProviderTextPart(system_text),))
-            )
-    else:
-        messages = formatted
     for message in messages:
         parts: list[ProviderTextPart | ProviderImagePart] = []
         for part in message.parts:

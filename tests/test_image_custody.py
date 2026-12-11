@@ -459,7 +459,9 @@ def _arm(patch: pytest.MonkeyPatch, fault: str, barrier: str) -> None:
     elif fault == "typed_interrupt":
         patch.setattr(DSPyTypedLMAdapter, "_typed_response", _interrupt)
     elif fault == "finalization":  # BaseLM's own post-forward finalization step
-        patch.setattr(DSPyTypedLMAdapter, "_finalize_lm_response", _eio)
+        import dspy.clients.execution as lm_execution
+
+        patch.setattr(lm_execution, "finalize", _eio)
     elif fault == "contend":
         listed = custody.list_root
 

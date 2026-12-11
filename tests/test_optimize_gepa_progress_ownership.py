@@ -115,12 +115,14 @@ def test_gepa_optimize_preserves_unrelated_outer_tqdm_bar_and_monitor(
     monkeypatch.setenv("MLFLOW_ENABLE", "0")
 
     program, train, out_dir = _write_benign_stub_fixture(tmp_path)
+    before_threads = [t.ident for t in threading.enumerate()]
+    prior_monitor = tqdm.monitor
     outer = tqdm(total=2, file=io.StringIO(), desc="unrelated outer bar")
     monitor = tqdm.monitor
-    assert monitor is not None
-    assert monitor.is_alive()
-    assert outer in monitor.get_instances()
     try:
+        assert monitor is not None
+        assert monitor.is_alive()
+        assert outer in monitor.get_instances()
         result = run_gepa_optimize(
             program_path=program,
             train_path=train,
@@ -136,6 +138,10 @@ def test_gepa_optimize_preserves_unrelated_outer_tqdm_bar_and_monitor(
         assert _live_child_pids() == b""
     finally:
         outer.close()
+        if prior_monitor is None and monitor is not None and tqdm.monitor is monitor:
+            monitor.exit()
+            tqdm.monitor = None
+    assert [t.ident for t in threading.enumerate()] == before_threads
 
 
 def test_gepa_optimize_child_propagates_typed_errors_and_reaps_cleanly(

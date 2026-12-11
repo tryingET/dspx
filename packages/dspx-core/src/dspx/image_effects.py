@@ -88,10 +88,7 @@ def typed_provider_response(
     return LMResponse(
         id=None,
         model=lm.model,
-        message=LMMessage(
-            role="assistant",
-            parts=(LMTextPart(text=result.text),),
-        ),
+        message=LMMessage(role="assistant", parts=(LMTextPart(text=result.text),)),
         finish_reason="stop",
         usage=LMUsage(
             input_tokens=usage_data.get("input_tokens"),
@@ -177,9 +174,7 @@ def invoke_image_http(
             headers={"Content-Type": "application/json", "Accept-Encoding": "identity"},
             content=raw,
             extensions={
-                "timeout": {
-                    key: timeout for key in ("connect", "read", "write", "pool")
-                }
+                "timeout": dict.fromkeys(("connect", "read", "write", "pool"), timeout)
             },
         )
         require_admitted_controls(http_request.content, session.record)  # sent bytes
@@ -259,26 +254,19 @@ def invoke_image_http(
                 disposition, failure = "effect_indeterminate", "finalization"
         # Exactly one cleanup attempt, and BEFORE selecting/publishing terminal
         # facts. A failed close is not retried through a finally block.
+        indet = ("effect_indeterminate", "finalization", None)
         if response is not None:
             owned_response, response = response, None
             try:
                 owned_response.close()
             except BaseException:
-                disposition, failure, result = (
-                    "effect_indeterminate",
-                    "finalization",
-                    None,
-                )
+                disposition, failure, result = indet
         if result is not None:
             try:
                 active.check()
                 worker_deadline()
             except BaseException:
-                disposition, failure, result = (
-                    "effect_indeterminate",
-                    "finalization",
-                    None,
-                )
+                disposition, failure, result = indet
             else:
                 disposition, failure = "completed_success", None
         tx.pending_disposition, tx.pending_failure = disposition, failure
@@ -291,11 +279,7 @@ def invoke_image_http(
                 try:
                     provider.close()
                 except BaseException:
-                    disposition, failure, result = (
-                        "effect_indeterminate",
-                        "finalization",
-                        None,
-                    )
+                    disposition, failure, result = indet
                     provider._indeterminate_latched = session.poisoned = True
             tx.finish(disposition, failure_code=failure)
         provider._record(
@@ -357,14 +341,9 @@ def invoke_image_lm(
             tx.finish("completed_success")
             return result
         except BaseException as error:
-            cause = getattr(error, "__cause__", None)
-            contract_err = (
-                error
-                if type(error) is ImageContractError
-                else (cause if type(cause) is ImageContractError else None)
-            )
+            err = error if type(error) is ImageContractError else error.__cause__
             failure_code = (
-                contract_err.code if contract_err is not None else "image_finalization"
+                err.code if type(err) is ImageContractError else "image_finalization"
             )
             if session.poisoned:
                 lm._latch_indeterminate()
@@ -385,6 +364,12 @@ def invoke_image_lm(
     raise ImageContractError(failure_code) from None
 
 
+_INTENT_KEYS = (
+    "attempt_id attempt_ordinal plan_ordinal "
+    "request_sha256 validated_image_count validated_image_bytes"
+).split()
+
+
 def image_effect_envelope(session) -> dict[str, object]:
     rows = session._scan()
     attempts = []
@@ -394,6 +379,7 @@ def image_effect_envelope(session) -> dict[str, object]:
             and terminal["provider_disposition"] != "effect_indeterminate",
             "image_spent",
         )
+        terminal_name = f"terminal-{intent['attempt_ordinal']}.json"
         attempts.append(
             {
                 "provider_kind": "openai-compatible",
@@ -401,23 +387,9 @@ def image_effect_envelope(session) -> dict[str, object]:
                 "observed_model": terminal["observed_model"],
                 "dispatch_count": terminal["dispatch_count"],
                 "disposition": terminal["provider_disposition"],
-                **{
-                    key: intent[key]
-                    for key in (
-                        "attempt_id",
-                        "attempt_ordinal",
-                        "plan_ordinal",
-                        "request_sha256",
-                        "validated_image_count",
-                        "validated_image_bytes",
-                    )
-                },
+                **{key: intent[key] for key in _INTENT_KEYS},
                 "intent_sha256": terminal["intent_sha256"],
-                "terminal_sha256": sha(
-                    read_record(
-                        session.root_fd, f"terminal-{intent['attempt_ordinal']}.json"
-                    )
-                ),
+                "terminal_sha256": sha(read_record(session.root_fd, terminal_name)),
                 "failure_code": terminal["failure_code"],
             }
         )

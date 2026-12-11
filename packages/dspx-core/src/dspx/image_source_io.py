@@ -480,7 +480,7 @@ def image_surface_sources(intent: object) -> tuple[str, str]:
         f"    {plain_text(checked.objective)!r}\n"
         "    def __init__(self, use_cot: bool = False) -> None:\n"
         "        super().__init__()\n"
-        f"        self.predict = dspy.ChainOfThought({names['signature_class']}) if use_cot else dspy.Predict({names['signature_class']})\n"
+        f"        self.predict = dspy.ChainOfThought({names['signature_class']}, rationale_field_type=str) if use_cot else dspy.Predict({names['signature_class']})\n"
         f"    def forward(self, {arguments}):\n        return self.predict({calls})\n\n"
         "def build_student(*, use_cot: bool = False):\n"
         f"    return {names['module_class']}(use_cot=use_cot)\n"

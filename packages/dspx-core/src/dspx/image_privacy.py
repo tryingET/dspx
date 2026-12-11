@@ -90,29 +90,14 @@ def runtime_identity() -> str:
         members[name] = sha(Path(origin).read_bytes())
     here = Path(__file__).parent
     for name in (
-        "image_admission",
-        "image_input_contract",
-        "image_decoder",
-        "image_source_io",
-        "image_records",
-        "image_supervision",
-        "image_custody",
-        "image_privacy",
-        "image_effects",
-        "image_live",
-        "image_source_profile",
-        "image_execution",
-        "image_artifacts",
-        "image_record_validation",
-        "provider_runtime",
-        "run_receipts",
-        "services/program_runtime_episode",
-        "services/program_surfaces",
-        "services/run_replay_service",
-        "provider_contract",
-        "dspy_typed_lm",
-        "openai_compatible_provider",
-    ):
+        "image_admission image_input_contract image_decoder image_source_io "
+        "image_records image_supervision image_custody image_privacy image_effects "
+        "image_live image_source_profile image_execution image_artifacts "
+        "image_record_validation provider_runtime run_receipts "
+        "services/program_runtime_episode services/program_surfaces "
+        "services/run_replay_service provider_contract dspy_typed_lm "
+        "openai_compatible_provider"
+    ).split():
         members["dspx." + name] = sha((here / (name + ".py")).read_bytes())
     members["python_executable"] = sha(Path(sys.executable).read_bytes())
     return digest("image-runtime-v1", members)
