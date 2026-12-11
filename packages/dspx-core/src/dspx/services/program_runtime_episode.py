@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import threading
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,6 +85,36 @@ RUNTIME_EPISODE_STATUSES = {
     "executed_quality_passed",
     "failed_quality",
 }
+_OK_RUNTIME_STATUSES = {
+    "executed",
+    "executed_quality_passed",
+    "executed_valid_review_only",
+}
+_BEHAVIOR_NON_AUTHORITY_KEYS = (
+    "optimization_authority",
+    "promotion_authority",
+    "oracle_ranking",
+    "oracle_pruning",
+    "oracle_promotion",
+    "governance_authority",
+    "external_mutation",
+    "external_authority_mutated",
+    "winner_selection",
+)
+_ORACLE_NON_AUTHORITY_KEYS = (
+    "oracle_ranking",
+    "oracle_pruning",
+    "oracle_promotion",
+    "governance_authority",
+    "external_mutation",
+)
+_EPISODE_NON_AUTHORITY_KEYS = (
+    "promotion_authority",
+    "activation_authority",
+    "governance_mutated",
+    "external_authority_mutated",
+    "shared_oracle_mutated",
+)
 
 
 @dataclass(frozen=True)
@@ -98,18 +129,9 @@ class ProgramRuntimeEpisodeBundle:
 
 
 _GENERATED_PROGRAM_IMPORT_LOCK = threading.RLock()
-_ALLOWED_GENERATED_PROGRAM_IMPORT_ROOTS = {
-    "__future__",
-    "dspy",
-    "dspx.tracing",
-    "hashlib",
-    "json",
-    "module",
-    "os",
-    "pathlib",
-    "signature",
-    "typing",
-}
+_ALLOWED_GENERATED_PROGRAM_IMPORT_ROOTS = set(
+    "__future__ dspy dspx.tracing hashlib json module os pathlib signature typing".split()
+)
 _ALLOWED_GENERATED_PROGRAM_TOP_LEVEL_NODES = (
     ast.Assign,
     ast.AnnAssign,
@@ -127,17 +149,9 @@ _GENERATED_SURFACE_TOP_LEVEL_NODES = {
     "module.py": _ALLOWED_GENERATED_SIBLING_TOP_LEVEL_NODES,
     "signature.py": _ALLOWED_GENERATED_SIBLING_TOP_LEVEL_NODES,
 }
-_DENIED_GENERATED_PROGRAM_CALLS = {
-    "__import__",
-    "compile",
-    "eval",
-    "exec",
-    "globals",
-    "locals",
-    "open",
-    "setattr",
-    "vars",
-}
+_DENIED_GENERATED_PROGRAM_CALLS = set(
+    "__import__ compile eval exec globals locals open setattr vars".split()
+)
 _DENIED_GENERATED_PROGRAM_ALIAS_CALLS = {"getattr"}
 
 _DENIED_GENERATED_PROGRAM_METHODS = set(
@@ -813,6 +827,98 @@ def _prediction_mapping(prediction: object) -> dict[str, object]:
     return {}
 
 
+_PROGRAM_RUNTIME_ADAPTER_TYPES: tuple[type[Any], type[Any]] | None = None
+_RUNTIME_INSTALLED_ADAPTERS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def _reasoning_alias_signature(signature: Any) -> tuple[Any, dict[str, str]]:
+    """Map DSPy 3.5's fallback wire field (e.g. plan) back to its declared reasoning name."""
+    aliases = {
+        name: str(orig)
+        for name, field in signature.output_fields.items()
+        if (orig := (field.json_schema_extra or {}).get("__dspy_reasoning_field"))
+        and orig != name
+        and orig not in signature.fields
+    }
+    if not aliases:
+        return signature, {}
+    import dspy
+
+    remapped = {aliases.get(k, k): v for k, v in signature.fields.items()}
+    return cast(Any, dspy.Signature)(remapped, signature.instructions), aliases
+
+
+def _parse_with_reasoning_alias(
+    base_cls: type[Any], adapter: Any, signature: Any, completion: str
+) -> dict[str, Any]:
+    """Parse with the DSPy 3.5 wire signature first, falling back to legacy reasoning keys."""
+    from dspy.utils.exceptions import AdapterParseError
+
+    raw_parse = getattr(base_cls.parse, "__wrapped__", base_cls.parse)
+    try:
+        return cast(dict[str, Any], raw_parse(adapter, signature, completion))
+    except AdapterParseError as first_error:
+        alias_sig, aliases = _reasoning_alias_signature(signature)
+        if not aliases:
+            raise
+        try:
+            parsed = cast(dict[str, Any], raw_parse(adapter, alias_sig, completion))
+        except AdapterParseError:
+            raise first_error from None
+        reverse = {orig: name for name, orig in aliases.items()}
+        return {reverse.get(k, k): v for k, v in parsed.items()}
+
+
+def default_program_runtime_adapter() -> Any:
+    """Return DSPx's ChatAdapter-first runtime adapter with DSPy 3.5 reasoning compatibility."""
+    global _PROGRAM_RUNTIME_ADAPTER_TYPES
+    if _PROGRAM_RUNTIME_ADAPTER_TYPES is None:
+        import dspy
+
+        class _ProgramRuntimeJSONAdapter(dspy.JSONAdapter):
+            def parse(self, signature: Any, completion: str) -> dict[str, Any]:
+                return _parse_with_reasoning_alias(
+                    dspy.JSONAdapter, self, signature, completion
+                )
+
+        class _ProgramRuntimeChatAdapter(dspy.ChatAdapter):
+            def _make_json_adapter_fallback(self) -> Any:
+                return _ProgramRuntimeJSONAdapter(
+                    use_native_function_calling=self.use_native_function_calling,
+                    parallel_tool_calls=self.parallel_tool_calls,
+                )
+
+            def parse(self, signature: Any, completion: str) -> dict[str, Any]:
+                return _parse_with_reasoning_alias(
+                    dspy.ChatAdapter, self, signature, completion
+                )
+
+        _PROGRAM_RUNTIME_ADAPTER_TYPES = (
+            _ProgramRuntimeChatAdapter,
+            _ProgramRuntimeJSONAdapter,
+        )
+    return _PROGRAM_RUNTIME_ADAPTER_TYPES[0]()
+
+
+def _is_descriptor_bound(path: Path) -> bool:
+    parts = path.parts
+    return (
+        len(parts) == 5
+        and parts[:4] == ("/", "proc", "self", "fd")
+        and parts[4].isdigit()
+    )
+
+
+def _unavailable_provider_error(exc: Exception) -> dict[str, object]:
+    return {
+        "status": "unavailable",
+        "error": {
+            "type": type(exc).__name__,
+            "message": _sanitize_runtime_diagnostic(exc),
+        },
+    }
+
+
 def _configure_provider(
     soomfon_custody: object | None = None,
 ) -> tuple[dict[str, object], object | None, object | None]:
@@ -825,13 +931,7 @@ def _configure_provider(
             return configure_soomfon_provider(soomfon_custody)
         except Exception as exc:
             return (
-                {
-                    "status": "unavailable",
-                    "error": {
-                        "type": type(exc).__name__,
-                        "message": _sanitize_runtime_diagnostic(exc),
-                    },
-                },
+                _unavailable_provider_error(exc),
                 None,
                 getattr(__import__("dspy").settings, "lm", None),
             )
@@ -850,7 +950,12 @@ def _configure_provider(
         provider_name = str(os.getenv("DSPX_PROVIDER") or "")
         metadata = provider_metadata_from_instance(provider_name, lm)
         evidence = provider_effect_evidence_from_instance(lm)
-        dspy.configure(lm=lm)
+        if getattr(dspy.settings, "adapter", None) is None:
+            runtime_adapter = default_program_runtime_adapter()
+            _RUNTIME_INSTALLED_ADAPTERS.add(runtime_adapter)
+            dspy.configure(lm=lm, adapter=runtime_adapter)
+        else:
+            dspy.configure(lm=lm)
         return (
             {
                 "status": "configured",
@@ -863,17 +968,7 @@ def _configure_provider(
     except Exception as exc:
         if lm is not None:
             _close_runtime_provider(lm, previous_lm)
-        return (
-            {
-                "status": "unavailable",
-                "error": {
-                    "type": type(exc).__name__,
-                    "message": _sanitize_runtime_diagnostic(exc),
-                },
-            },
-            None,
-            previous_lm,
-        )
+        return (_unavailable_provider_error(exc), None, previous_lm)
 
 
 def _provider_effect_evidence(lm: object | None) -> dict[str, object]:
@@ -909,7 +1004,15 @@ def _close_runtime_provider(lm: object | None, previous_lm: object | None) -> No
     from dspx.openai_compatible_provider import OpenAICompatibleProvider
 
     try:
-        dspy.configure(lm=previous_lm)
+        current_adapter = getattr(dspy.settings, "adapter", None)
+        if (
+            current_adapter is not None
+            and current_adapter in _RUNTIME_INSTALLED_ADAPTERS
+        ):
+            _RUNTIME_INSTALLED_ADAPTERS.discard(current_adapter)
+            dspy.configure(lm=previous_lm, adapter=None)
+        else:
+            dspy.configure(lm=previous_lm)
     finally:
         if (
             type(lm) is DSPyTypedLMAdapter
@@ -928,19 +1031,13 @@ def _finalize_runtime_provider_calls(lm: object | None) -> None:
 
 
 def _receipt_provider_details(provider: Mapping[str, object]) -> dict[str, object]:
-    if provider.get("status") != "configured":
-        return {
-            "provider": "unavailable",
-            "provider_family": "unavailable",
-            "model": None,
-            "effect_contract": "dspx-provider-effect-v1",
-            "runtime": {"configuration_status": "unavailable"},
-        }
     metadata = _safe_mapping(provider.get("metadata"))
-    if metadata.get("schema_version") == "soomfon-dspy-lm-auth-runtime-v1":
-        # run_receipts owns the generic provider-detail vocabulary and deliberately
-        # does not admit this task-local path. The exact special evidence remains
-        # bound in run_summary.provider and the runtime/behavior artifacts.
+    # run_receipts owns the generic provider-detail vocabulary and deliberately
+    # does not admit the task-local Soomfon auth path.
+    if (
+        provider.get("status") != "configured"
+        or metadata.get("schema_version") == "soomfon-dspy-lm-auth-runtime-v1"
+    ):
         return {
             "provider": "unavailable",
             "provider_family": "unavailable",
@@ -970,13 +1067,10 @@ def _safe_lm_error_code(exc: Exception) -> str | None:
     current: BaseException | None = exc
     for _ in range(4):
         if current is None:
-            break
-        code = getattr(current, "code", None)
-        if isinstance(code, str) and code in allowed:
+            return None
+        if isinstance(code := getattr(current, "code", None), str) and code in allowed:
             return code
-        current = getattr(current, "__cause__", None) or getattr(
-            current, "__context__", None
-        )
+        current = current.__cause__ or current.__context__
     return None
 
 
@@ -1059,12 +1153,7 @@ def _write_observed_output_files(
     outdir: Path, observed: Mapping[str, object]
 ) -> list[str]:
     written: list[str] = []
-    outdir_parts = outdir.parts
-    descriptor_bound = (
-        len(outdir_parts) == 5
-        and outdir_parts[:4] == ("/", "proc", "self", "fd")
-        and outdir_parts[4].isdigit()
-    )
+    descriptor_bound = _is_descriptor_bound(outdir)
     for field, value in observed.items():
         output_name = str(field).strip()
         path_parts = Path(output_name).parts
@@ -1165,12 +1254,7 @@ def _oracle_evidence(
     )
     status = str(summary.get("status") or "unknown")
     failure_modes: list[dict[str, Any]] = []
-    if status not in {
-        "executed",
-        "executed_quality_passed",
-        "executed_valid_review_only",
-        "passed",
-    }:
+    if status not in _OK_RUNTIME_STATUSES | {"passed"}:
         failure_modes.append(
             {
                 "index": 0,
@@ -1252,13 +1336,7 @@ def _oracle_evidence(
         "schema_version": PROGRAM_ORACLE_EVIDENCE_SCHEMA,
         "evidence_kind": "program_execution_episode",
         "authority": "oracle_readability_only_non_authoritative",
-        "non_authority": {
-            "oracle_ranking": False,
-            "oracle_pruning": False,
-            "oracle_promotion": False,
-            "governance_authority": False,
-            "external_mutation": False,
-        },
+        "non_authority": dict.fromkeys(_ORACLE_NON_AUTHORITY_KEYS, False),
         "identity": identity,
         "intent": {
             "name": intent.get("name") or behavior_results.get("intent_name"),
@@ -1321,13 +1399,7 @@ def _resolve_episode_artifact(root: Path, relative_path: str, *, label: str) -> 
     path = Path(relative_path)
     if path.is_absolute():
         raise ValueError(f"{label} path must be runtime-episode-relative")
-    root_parts = root.parts
-    descriptor_bound = (
-        len(root_parts) == 5
-        and root_parts[:4] == ("/", "proc", "self", "fd")
-        and root_parts[4].isdigit()
-    )
-    if descriptor_bound:
+    if _is_descriptor_bound(root):
         if len(path.parts) != 1 or path.parts[0] in {"", ".", ".."}:
             raise ValueError(f"{label} path escapes runtime episode root")
         return root / path
@@ -1845,33 +1917,14 @@ def validate_program_runtime_episode_contract(
                 else 0,
                 "error": 1 if expected_runtime_status == "error" else 0,
                 "degraded": 1 if expected_runtime_status.startswith("degraded") else 0,
-                "executed": 1
-                if expected_runtime_status
-                in {
-                    "executed",
-                    "executed_quality_passed",
-                    "executed_valid_review_only",
-                }
-                else 0,
+                "executed": 1 if expected_runtime_status in _OK_RUNTIME_STATUSES else 0,
                 "status_counts": {expected_runtime_status: 1},
                 "status": expected_runtime_status,
             }
             if summary != expected_counts:
                 fail("runtime behavior summary hides declared quality result")
         _assert_false_flags(
-            behavior,
-            section="non_authority",
-            keys=(
-                "optimization_authority",
-                "promotion_authority",
-                "oracle_ranking",
-                "oracle_pruning",
-                "oracle_promotion",
-                "governance_authority",
-                "external_mutation",
-                "external_authority_mutated",
-                "winner_selection",
-            ),
+            behavior, section="non_authority", keys=_BEHAVIOR_NON_AUTHORITY_KEYS
         )
 
         traces = _load_json_object(traces_path, label="program runtime traces")
@@ -1905,15 +1958,7 @@ def validate_program_runtime_episode_contract(
         if oracle_identity.get("runtime_episode_id") != runtime_episode_id:
             fail("runtime Oracle evidence runtime_episode_id mismatch")
         _assert_false_flags(
-            oracle,
-            section="non_authority",
-            keys=(
-                "oracle_ranking",
-                "oracle_pruning",
-                "oracle_promotion",
-                "governance_authority",
-                "external_mutation",
-            ),
+            oracle, section="non_authority", keys=_ORACLE_NON_AUTHORITY_KEYS
         )
         source_artifacts = _safe_list(oracle.get("source_artifacts"))
         expected_source_hashes = {
@@ -1956,15 +2001,7 @@ def validate_program_runtime_episode_contract(
             )
 
         _assert_false_flags(
-            runtime_episode,
-            section="non_authority",
-            keys=(
-                "promotion_authority",
-                "activation_authority",
-                "governance_mutated",
-                "external_authority_mutated",
-                "shared_oracle_mutated",
-            ),
+            runtime_episode, section="non_authority", keys=_EPISODE_NON_AUTHORITY_KEYS
         )
 
         receipt_path = _resolve_episode_artifact(
@@ -2014,14 +2051,10 @@ def load_validated_program_runtime_episode_bundle(
     error_type: type[Exception] = ValueError,
 ) -> ProgramRuntimeEpisodeBundle:
     requested_episode_path = runtime_episode_path.expanduser().absolute()
-    requested_parent_parts = requested_episode_path.parent.parts
-    descriptor_bound = (
-        len(requested_parent_parts) == 5
-        and requested_parent_parts[:4] == ("/", "proc", "self", "fd")
-        and requested_parent_parts[4].isdigit()
-    )
     episode_path = (
-        requested_episode_path if descriptor_bound else requested_episode_path.resolve()
+        requested_episode_path
+        if _is_descriptor_bound(requested_episode_path.parent)
+        else requested_episode_path.resolve()
     )
     try:
         behavior_path = _resolve_episode_artifact(
@@ -2204,12 +2237,7 @@ def run_program_runtime_episode(
         }
 
     requested_root = outdir.expanduser().absolute()
-    requested_parts = requested_root.parts
-    descriptor_bound_root = (
-        len(requested_parts) == 5
-        and requested_parts[:4] == ("/", "proc", "self", "fd")
-        and requested_parts[4].isdigit()
-    )
+    descriptor_bound_root = _is_descriptor_bound(requested_root)
     resolved_root = requested_root.resolve()
     if (
         resolved_root == candidate_root
@@ -2367,14 +2395,7 @@ def run_program_runtime_episode(
             "failed": 1 if status.startswith("failed") or status == "error" else 0,
             "error": 1 if status == "error" else 0,
             "degraded": 1 if status.startswith("degraded") else 0,
-            "executed": 1
-            if status
-            in {
-                "executed",
-                "executed_quality_passed",
-                "executed_valid_review_only",
-            }
-            else 0,
+            "executed": 1 if status in _OK_RUNTIME_STATUSES else 0,
             "status_counts": status_counts,
             "status": status,
         },
@@ -2382,17 +2403,7 @@ def run_program_runtime_episode(
         "quality_evaluation": quality_evaluation,
         "execution_status": execution_status,
         "authority": "behavior_evidence_only_non_authoritative",
-        "non_authority": {
-            "optimization_authority": False,
-            "promotion_authority": False,
-            "oracle_ranking": False,
-            "oracle_pruning": False,
-            "oracle_promotion": False,
-            "governance_authority": False,
-            "external_mutation": False,
-            "external_authority_mutated": False,
-            "winner_selection": False,
-        },
+        "non_authority": dict.fromkeys(_BEHAVIOR_NON_AUTHORITY_KEYS, False),
     }
     behavior_path = root / "behavior_results.json"
     _write_private_json_exclusive(behavior_path, behavior_results)
@@ -2457,6 +2468,7 @@ def run_program_runtime_episode(
     )
     oracle_path = root / "oracle_evidence.json"
     _write_private_json_exclusive(oracle_path, oracle_evidence)
+    oracle_hash = _sha256_file(oracle_path)
 
     runtime_episode = {
         "schema_version": PROGRAM_RUNTIME_EPISODE_SCHEMA,
@@ -2473,16 +2485,10 @@ def run_program_runtime_episode(
             "source_manifest_sha256": manifest_hash,
             "runtime_inputs_sha256": inputs_hash,
             "behavior_results_sha256": behavior_hash,
-            "oracle_evidence_sha256": _sha256_file(oracle_path),
+            "oracle_evidence_sha256": oracle_hash,
             "program_runtime_traces_sha256": runtime_traces_hash,
         },
-        "non_authority": {
-            "promotion_authority": False,
-            "activation_authority": False,
-            "governance_mutated": False,
-            "external_authority_mutated": False,
-            "shared_oracle_mutated": False,
-        },
+        "non_authority": dict.fromkeys(_EPISODE_NON_AUTHORITY_KEYS, False),
     }
     runtime_episode_path = root / "runtime_episode.json"
     _write_private_json_exclusive(runtime_episode_path, runtime_episode)
@@ -2509,7 +2515,7 @@ def run_program_runtime_episode(
             "quality_evaluation_sha256": _canonical_hash(quality_evaluation),
             "observed_outputs_sha256": _canonical_hash(observed),
             "behavior_results_sha256": behavior_hash,
-            "oracle_evidence_sha256": _sha256_file(oracle_path),
+            "oracle_evidence_sha256": oracle_hash,
             "program_runtime_traces_sha256": runtime_traces_hash,
             "runtime_episode_sha256": runtime_episode_hash,
         },
@@ -2532,18 +2538,11 @@ def run_program_runtime_episode(
             "provider": provider,
             "behavior_results_sha256": behavior_hash,
             "program_runtime_traces_sha256": runtime_traces_hash,
-            "oracle_evidence_sha256": _sha256_file(oracle_path),
+            "oracle_evidence_sha256": oracle_hash,
             "replay_fixture_captured": replay_fixture_path is not None,
             "evidence_only": True,
         },
-        outcome="success"
-        if status
-        in {
-            "executed",
-            "executed_quality_passed",
-            "executed_valid_review_only",
-        }
-        else "failure",
+        outcome="success" if status in _OK_RUNTIME_STATUSES else "failure",
     )
     if runtime_snapshot is None and not descriptor_bound_root:
         runtime_receipt_path = write_run_receipt(runtime_episode_path, receipt)
@@ -2623,15 +2622,13 @@ def run_program_runtime_episode(
             publication_preflight, publication_preflight_out
         )
 
+    semantic_result = _safe_mapping(
+        (oracle_semantic_payload or {}).get("semantic_result")
+    )
     return {
         "schema_version": "program-runtime-episode-workflow-v1",
         "status": "ok"
-        if status
-        in {
-            "executed",
-            "executed_quality_passed",
-            "executed_valid_review_only",
-        }
+        if status in _OK_RUNTIME_STATUSES
         and (skip_oracle_index or (oracle_index_result or {}).get("errors") == 0)
         and (
             not run_oracle_semantic
@@ -2678,15 +2675,9 @@ def run_program_runtime_episode(
                 "path": str(oracle_semantic_path)
                 if oracle_semantic_path is not None
                 else None,
-                "execution_status": (
-                    (oracle_semantic_payload or {}).get("semantic_result") or {}
-                ).get("execution_status"),
-                "preferred_model": (
-                    (oracle_semantic_payload or {}).get("semantic_result") or {}
-                ).get("preferred_model"),
-                "executed_model": (
-                    (oracle_semantic_payload or {}).get("semantic_result") or {}
-                ).get("executed_model"),
+                "execution_status": semantic_result.get("execution_status"),
+                "preferred_model": semantic_result.get("preferred_model"),
+                "executed_model": semantic_result.get("executed_model"),
                 "advisory_only": oracle_semantic_payload is not None,
             },
             "oracle_index": {

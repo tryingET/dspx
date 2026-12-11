@@ -882,3 +882,66 @@ def test_runtime_validator_rejects_receipt_provider_evidence_drift(
                 manifest_path.read_bytes()
             ).hexdigest(),
         )
+
+
+def test_default_program_runtime_adapter_handles_plan_and_legacy_reasoning() -> None:
+    import dspy
+    from dspy.utils.exceptions import AdapterParseError
+    from dspx.dspy_typed_lm import DSPyTypedLMAdapter
+    from dspx.services.program_runtime_episode import default_program_runtime_adapter
+    from dspx.stub_provider import StubProvider
+
+    cot = dspy.ChainOfThought("ticket_text -> urgency")
+    adapter = default_program_runtime_adapter()
+    for content, expected_attempts in (
+        ("[[ ## plan ## ]]\nstep\n[[ ## urgency ## ]]\nhigh\n[[ ## completed ## ]]", 1),
+        (
+            "[[ ## reasoning ## ]]\nstep\n[[ ## urgency ## ]]\nhigh\n[[ ## completed ## ]]",
+            1,
+        ),
+        (json.dumps({"plan": "step", "urgency": "high"}), 2),
+        (json.dumps({"reasoning": "step", "urgency": "high"}), 2),
+    ):
+        provider = StubProvider(explicit_response_text=content)
+        lm = DSPyTypedLMAdapter(provider, cache=False)
+        with dspy.context(lm=lm, adapter=adapter):
+            pred = cot(ticket_text="Server down")
+        assert pred.urgency == "high"
+        assert str(pred.reasoning) == "step"
+        assert provider.attempt_total == expected_attempts
+
+    for incomplete in (
+        json.dumps({"reasoning": "missing urgency"}),
+        json.dumps({"urgency": "high"}),
+    ):
+        lm = DSPyTypedLMAdapter(
+            StubProvider(explicit_response_text=incomplete), cache=False
+        )
+        with dspy.context(lm=lm, adapter=adapter):
+            with pytest.raises(AdapterParseError):
+                cot(ticket_text="Server down")
+
+
+def test_program_runtime_episode_restores_and_preserves_dspy_adapter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replay_env: None,
+) -> None:
+    import dspy
+
+    previous_adapter = getattr(dspy.settings, "adapter", None)
+    try:
+        default_root = tmp_path / "default"
+        default_root.mkdir()
+        dspy.configure(adapter=None)
+        _openai_runtime(default_root, monkeypatch, outcome="success")
+        assert getattr(dspy.settings, "adapter", None) is None
+
+        explicit_root = tmp_path / "explicit"
+        explicit_root.mkdir()
+        explicit = dspy.JSONAdapter()
+        dspy.configure(adapter=explicit)
+        _single_runtime(explicit_root, capture_replay_fixture=False)
+        assert getattr(dspy.settings, "adapter", None) is explicit
+    finally:
+        dspy.configure(adapter=previous_adapter)

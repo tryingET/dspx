@@ -131,6 +131,7 @@ PROTECTED_OUTPUT_BASENAMES = __PROTECTED_OUTPUT_BASENAMES__
 CONFIG_CANDIDATES = ('dspx-local.config.toml', 'config.toml')
 _RUNTIME_LM: object | None = None
 _PREVIOUS_LM: object | None = None
+_PREVIOUS_ADAPTER: object | None = None
 
 
 def _redact_url(value: object) -> str | None:
@@ -302,12 +303,7 @@ def _apply_runtime_config_env(data: object) -> None:
     _set_env_from_config(mlflow, 'experiment', 'MLFLOW_EXPERIMENT')
     _set_env_from_config(mlflow, 'artifact_root', 'MLFLOW_ARTIFACT_ROOT')
     if isinstance(provider, Mapping):
-        for env_key in (
-            'DSPX_PROVIDER',
-            'DSPX_OPENAI_COMPAT_MODEL',
-            'DSPX_OPENAI_COMPAT_API_BASE',
-            'DSPX_OPENAI_COMPAT_TIMEOUT',
-        ):
+        for env_key in ('DSPX_PROVIDER', 'DSPX_OPENAI_COMPAT_MODEL', 'DSPX_OPENAI_COMPAT_API_BASE', 'DSPX_OPENAI_COMPAT_TIMEOUT'):
             os.environ.pop(env_key, None)
     _set_env_from_config(provider, 'name', 'DSPX_PROVIDER')
     _set_env_from_config(provider, 'model', 'DSPX_OPENAI_COMPAT_MODEL')
@@ -342,14 +338,14 @@ def _provider_projection(metadata: dict[str, Any]) -> dict[str, Any]:
 
 
 def _configure_lm() -> dict[str, Any]:
-    global _PREVIOUS_LM, _RUNTIME_LM
+    global _PREVIOUS_ADAPTER, _PREVIOUS_LM, _RUNTIME_LM
     import dspy
     from dspx.provider_registry import create_from_env
     from dspx.provider_runtime import provider_metadata_from_instance
 
     if _RUNTIME_LM is not None:
         _close_runtime_lm()
-    previous_lm = getattr(dspy.settings, 'lm', None)
+    previous_lm, previous_adapter = getattr(dspy.settings, 'lm', None), getattr(dspy.settings, 'adapter', None)
     lm = create_from_env()
     try:
         provider_name = str(os.environ.get('DSPX_PROVIDER') or '')
@@ -361,10 +357,14 @@ def _configure_lm() -> dict[str, Any]:
         if type(lm) is DSPyTypedLMAdapter and type(lm.provider) is OpenAICompatibleProvider:
             lm.provider.close()
         raise
-    _PREVIOUS_LM = previous_lm
-    _RUNTIME_LM = lm
+    _PREVIOUS_LM, _PREVIOUS_ADAPTER, _RUNTIME_LM = previous_lm, previous_adapter, lm
     try:
-        dspy.configure(lm=lm)
+        if previous_adapter is None:
+            from dspx.services.program_runtime_episode import default_program_runtime_adapter
+
+            dspy.configure(lm=lm, adapter=default_program_runtime_adapter())
+        else:
+            dspy.configure(lm=lm)
         return _provider_projection(metadata)
     except BaseException:
         _close_runtime_lm()
@@ -379,18 +379,16 @@ def _refresh_provider(provider: dict[str, Any]) -> dict[str, Any]:
 
 
 def _close_runtime_lm() -> None:
-    global _PREVIOUS_LM, _RUNTIME_LM
+    global _PREVIOUS_ADAPTER, _PREVIOUS_LM, _RUNTIME_LM
     if _RUNTIME_LM is None:
-        _PREVIOUS_LM = None
+        _PREVIOUS_LM = _PREVIOUS_ADAPTER = None
         return
-    lm = _RUNTIME_LM
-    previous_lm = _PREVIOUS_LM
-    _RUNTIME_LM = None
-    _PREVIOUS_LM = None
+    lm, previous_lm, previous_adapter = _RUNTIME_LM, _PREVIOUS_LM, _PREVIOUS_ADAPTER
+    _RUNTIME_LM = _PREVIOUS_LM = _PREVIOUS_ADAPTER = None
     try:
         import dspy
 
-        dspy.configure(lm=previous_lm)
+        dspy.configure(lm=previous_lm, adapter=previous_adapter)
     finally:
         from dspx.dspy_typed_lm import DSPyTypedLMAdapter
         from dspx.openai_compatible_provider import OpenAICompatibleProvider
@@ -400,19 +398,14 @@ def _close_runtime_lm() -> None:
 
 
 def _provider_error_code(error: BaseException) -> str | None:
-    allowed = {
-        'preflight_rejected',
-        'completed_failure',
-        'effect_indeterminate',
-    }
+    allowed = {'preflight_rejected', 'completed_failure', 'effect_indeterminate'}
     current: BaseException | None = error
     for _ in range(4):
         if current is None:
-            break
-        code = getattr(current, 'code', None)
-        if code in allowed:
+            return None
+        if (code := getattr(current, 'code', None)) in allowed:
             return code
-        current = getattr(current, '__cause__', None) or getattr(current, '__context__', None)
+        current = current.__cause__ or current.__context__
     return None
 
 
@@ -605,10 +598,7 @@ def _discover_input_files(inputs_root: Path) -> list[Path]:
 def _tail_text(value: object, *, limit: int = 2000) -> str:
     if value is None:
         return ''
-    if isinstance(value, bytes):
-        text = value.decode('utf-8', errors='replace')
-    else:
-        text = str(value)
+    text = value.decode('utf-8', errors='replace') if isinstance(value, bytes) else str(value)
     return _sanitize_diagnostic_text(text, limit=limit)
 
 
@@ -1241,8 +1231,10 @@ def render_eval_examples(intent: Any) -> str:
             "    try:",
             "        import dspy",
             "        from dspx.provider_registry import create_from_env",
+            "        from dspx.services.program_runtime_episode import default_program_runtime_adapter",
             "        lm = create_from_env()",
-            "        dspy.configure(lm=lm)",
+            "        adapter = getattr(dspy.settings, 'adapter', None)",
+            "        dspy.configure(lm=lm, adapter=default_program_runtime_adapter() if adapter is None else adapter)",
             "        return {'status': 'configured', 'provider': getattr(lm, 'model', type(lm).__name__)}",
             "    except Exception as exc:",
             "        return {'status': 'unavailable', 'error': {'type': type(exc).__name__, 'message': _sanitize_diagnostic_text(exc)}}",
