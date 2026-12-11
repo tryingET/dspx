@@ -115,15 +115,18 @@ def test_real_gepa_014_output_materializes_runs_replays_and_compares(
     assert optimizer_manifest["gepa_version"] == "0.1.4"
     assert optimizer_manifest["providers"]["student"]["provider"] == "stub"
     assert optimizer_manifest["providers"]["reflection"]["provider"] == "stub"
-    assert (optimizer_root / "program.pkl").is_file()
+    assert optimizer_manifest["gepa"]["persistence_format"] == "dspx-gepa-state-v1"
+    assert optimizer_manifest["gepa"]["serialization"] == "json_only_no_pickle"
+    assert (optimizer_root / "gepa_state.json").is_file()
+    assert (optimizer_root / "metadata.json").is_file()
+    assert not (optimizer_root / "program.pkl").exists()
+    assert not list(optimizer_root.rglob("*.pkl"))
     assert not (optimizer_root / "compiled.bin").exists()
     optimizer_before = _tree_hash(optimizer_root)
     optimizer_manifest_sha256 = hashlib.sha256(
         (optimizer_root / "manifest.json").read_bytes()
     ).hexdigest()
-    monkeypatch.setenv(
-        "DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256", optimizer_manifest_sha256
-    )
+    monkeypatch.delenv("DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256", raising=False)
 
     runtime_inputs = tmp_path / "runtime-inputs.json"
     runtime_inputs.write_text(
@@ -190,19 +193,20 @@ def test_real_gepa_014_output_materializes_runs_replays_and_compares(
     assert _tree_hash(optimizer_root) == optimizer_before
 
     candidate_before_runtime = _tree_hash(candidate_root)
-    monkeypatch.delenv("DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256")
-    blocked_runtime = run_program_runtime_episode(
-        manifest_path=candidate_root / "manifest.json",
-        inputs_path=runtime_inputs,
-        outdir=tmp_path / "runtime-without-pickle-opt-in",
-        skip_oracle_index=True,
+    program_source = (candidate_root / "program.py").read_text(encoding="utf-8")
+    assert "dspy.load" not in program_source
+    assert "allow_pickle" not in program_source
+    assert "DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256" not in program_source
+    assert "load_state" not in program_source
+    assert "dump_state" not in program_source
+    from dspx.services.program_runtime_episode import (
+        _verify_generated_program_surfaces_safety,
     )
-    assert blocked_runtime["status"] != "ok"
-    assert blocked_runtime["steps"]["runtime_execution"]["status"] == "error"
-    assert _tree_hash(candidate_root) == candidate_before_runtime
-    monkeypatch.setenv(
-        "DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256", optimizer_manifest_sha256
-    )
+
+    _verify_generated_program_surfaces_safety(candidate_root)
+
+    # Trusted-local execution and replay succeed without any unsafe pickle env opt-in.
+    monkeypatch.delenv("DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256", raising=False)
     runtime_root = tmp_path / "runtime"
     runtime = run_program_runtime_episode(
         manifest_path=candidate_root / "manifest.json",
@@ -236,6 +240,23 @@ def test_real_gepa_014_output_materializes_runs_replays_and_compares(
     assert _tree_hash(candidate_root) == candidate_before_runtime
     assert _tree_hash(source_root) == source_before
     assert _tree_hash(optimizer_root) == optimizer_before
+
+    # Negative security check: smuggling a pickle artifact into gepa_optimizer_output
+    # fails closed at runtime even if the legacy unsafe pickle env var is set.
+    monkeypatch.setenv(
+        "DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256", optimizer_manifest_sha256
+    )
+    (candidate_root / "gepa_optimizer_output" / "program.pkl").write_bytes(
+        b"smuggled pickle"
+    )
+    blocked_runtime = run_program_runtime_episode(
+        manifest_path=candidate_root / "manifest.json",
+        inputs_path=runtime_inputs,
+        outdir=tmp_path / "runtime-with-smuggled-pickle",
+        skip_oracle_index=True,
+    )
+    assert blocked_runtime["status"] != "ok"
+    assert blocked_runtime["steps"]["runtime_execution"]["status"] == "error"
 
 
 def test_bytecode_suppression_is_shared_serialized_and_exception_safe(

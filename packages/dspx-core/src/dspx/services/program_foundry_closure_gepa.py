@@ -44,7 +44,11 @@ def optimizer(s: Snapshot, root: str) -> tuple[dict, str]:
     tree = [{"path": row["path"], "sha256": row["sha256"]} for row in rows]
     tree.append({"path": "manifest.json", "sha256": s.hash(path)})
     tree.sort(key=lambda item: item["path"])
-    require({"program.pkl", "metadata.json"} <= seen, "optimizer_missing_payload")
+    has_pickle_free = {"gepa_state.json", "metadata.json"} <= seen and not any(
+        name.lower().endswith((".pkl", ".pickle", ".dill")) for name in seen
+    )
+    has_legacy_pickle = {"program.pkl", "metadata.json"} <= seen
+    require(has_pickle_free or has_legacy_pickle, "optimizer_missing_payload")
     # No extra declared optimizer aliases may disappear from the committed inventory.
     declared = {
         x.removeprefix(root + "/") for x in s.aliases if x.startswith(root + "/")

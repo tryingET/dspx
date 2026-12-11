@@ -9,6 +9,17 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from dspx.cache import sha256_text
+from dspx.services.optimize_gepa_materializer import (
+    GEPA_PICKLE_FREE_RENDERER,
+    render_pickle_free_gepa_program_code,
+)
+from dspx.services.optimize_gepa_state import (
+    GEPA_STATE_FILENAME,
+    GEPA_STATE_SCHEMA_VERSION,
+    GEPAStateError,
+    assert_no_pickle_artifacts,
+    load_gepa_state,
+)
 from dspx.services.program_intent import ProgramIntent
 from dspx.services.program_refinement import load_program_manifest
 from dspx.services.program_service import (
@@ -38,276 +49,20 @@ from dspx.services.program_refinement_gepa_metric_honesty import (
 
 
 def _render_gepa_program_code(
-    intent: Mapping[str, Any], *, base_program_code: str | None = None
+    intent: Mapping[str, Any],
+    *,
+    state: Mapping[str, Any] | None = None,
+    state_sha256: str | None = None,
+    base_program_code: str | None = None,
+    protected_snapshot: bool = False,
 ) -> str:
-    name = str(intent.get("name") or "IntentProgram")
-    objective = str(intent.get("objective") or "")
-    constraints = list(intent.get("constraints") or [])
-    metric = str(intent.get("metric") or "unspecified")
-    quality_criteria = list(intent.get("quality_criteria") or [])
-    loader_code = "\n".join(
-        [
-            "import json",
-            "import os",
-            "from pathlib import Path",
-            "from typing import Any",
-            "",
-            "import dspy",
-            "",
-            "from module import io_spec, normalize_output, output_weights",
-            "",
-            f"OBJECTIVE = {objective!r}",
-            f"CONSTRAINTS = {constraints!r}",
-            f"METRIC = {metric!r}",
-            "PROGRAM_TEMPLATE_VERSION = 'program-candidate-assembly-v1'",
-            "GEPA_OPTIMIZER_OUTPUT_DIR = 'gepa_optimizer_output'",
-            "",
-            "",
-            "def assembly_manifest_path() -> Path:",
-            "    return Path(__file__).with_name('manifest.json')",
-            "",
-            "",
-            "def optimizer_output_path() -> Path:",
-            "    return Path(__file__).with_name(GEPA_OPTIMIZER_OUTPUT_DIR)",
-            "",
-            "",
-            "def load_manifest() -> dict[str, Any]:",
-            "    path = assembly_manifest_path()",
-            "    if not path.exists():",
-            "        return {}",
-            "    try:",
-            "        payload = json.loads(path.read_text(encoding='utf-8'))",
-            "    except Exception:",
-            "        return {}",
-            "    return dict(payload) if isinstance(payload, dict) else {}",
-            "",
-            "",
-            "def _receipt_manifest_hash() -> str:",
-            "    path = Path(str(assembly_manifest_path()) + '.meta.json')",
-            "    if not path.exists():",
-            "        return ''",
-            "    try:",
-            "        payload = json.loads(path.read_text(encoding='utf-8'))",
-            "    except Exception:",
-            "        return ''",
-            "    if not isinstance(payload, dict):",
-            "        return ''",
-            "    value = payload.get('hash') or payload.get('output_hash')",
-            "    return str(value) if value else ''",
-            "",
-            "",
-            "def _sha256_file(path: Path) -> str:",
-            "    import hashlib",
-            "",
-            "    return hashlib.sha256(path.read_bytes()).hexdigest()",
-            "",
-            "",
-            "def _current_manifest_hash() -> str:",
-            "    path = assembly_manifest_path()",
-            "    return _sha256_file(path) if path.exists() else ''",
-            "",
-            "",
-            "def _manifest_hash() -> str:",
-            "    return _receipt_manifest_hash() or _current_manifest_hash()",
-            "",
-            "",
-            "def program_observability_tags() -> dict[str, str]:",
-            "    manifest = load_manifest()",
-            "    assembly = manifest.get('candidate_assembly')",
-            "    if not isinstance(assembly, dict):",
-            "        assembly = {}",
-            "    tags = {",
-            "        'program.name': str(intent_summary().get('name') or ''),",
-            "        'program.assembly_id': str(assembly.get('assembly_id') or ''),",
-            "        'program.candidate_id': str(assembly.get('candidate_id') or ''),",
-            "    }",
-            "    manifest_hash = _manifest_hash()",
-            "    if manifest_hash:",
-            "        tags['program.manifest_hash'] = manifest_hash",
-            "    return {key: value for key, value in tags.items() if value}",
-            "",
-            "",
-            "def configure_observability(",
-            "    *,",
-            "    run_name: str = 'program-runtime',",
-            "    run_kind: str = 'program-runtime',",
-            ") -> bool:",
-            "    try:",
-            "        from dspx.tracing import enable_mlflow_from_env, ensure_run_with_standard_tags, get_mlflow",
-            "",
-            "        enable_mlflow_from_env()",
-            "        if get_mlflow() is None:",
-            "            return False",
-            "        extra_tags = program_observability_tags()",
-            "        if run_kind in {'program-runtime', 'program-eval'} and not extra_tags.get('program.assembly_id'):",
-            "            return False",
-            "        return ensure_run_with_standard_tags(",
-            "            'program',",
-            "            template_version=PROGRAM_TEMPLATE_VERSION,",
-            "            run_name=run_name,",
-            "            run_kind=run_kind,",
-            "            output_basename='program.py',",
-            "            output_hash=_manifest_hash(),",
-            "            extra=extra_tags,",
-            "        )",
-            "    except Exception:",
-            "        return False",
-            "",
-            "",
-            "def end_observability_run(started: bool, *, status: str = 'FINISHED') -> None:",
-            "    if not started:",
-            "        return",
-            "    try:",
-            "        from dspx.tracing import get_mlflow",
-            "",
-            "        mlflow = get_mlflow()",
-            "        if mlflow is not None:",
-            "            try:",
-            "                mlflow.end_run(status=status)",
-            "            except TypeError:",
-            "                mlflow.end_run()",
-            "    except Exception:",
-            "        pass",
-            "",
-            "",
-            "def _active_mlflow():",
-            "    try:",
-            "        from dspx.tracing import get_mlflow",
-            "",
-            "        mlflow = get_mlflow()",
-            "        if mlflow is None or mlflow.active_run() is None:",
-            "            return None",
-            "        return mlflow",
-            "    except Exception:",
-            "        return None",
-            "",
-            "",
-            "def _set_observability_status(status: str, *, error: Exception | None = None) -> None:",
-            "    mlflow = _active_mlflow()",
-            "    if mlflow is None:",
-            "        return",
-            "    try:",
-            "        mlflow.set_tag('program.runtime.status', status)",
-            "    except Exception:",
-            "        pass",
-            "    try:",
-            "        mlflow.log_metric('program.runtime.error', 1.0 if error is not None else 0.0)",
-            "    except Exception:",
-            "        pass",
-            "    if error is not None:",
-            "        try:",
-            "            mlflow.set_tag('program.runtime.error_type', type(error).__name__)",
-            "        except Exception:",
-            "            pass",
-            "",
-            "",
-            "def _optimizer_payload_inventory(root: Path) -> dict[str, Any]:",
-            "    import hashlib",
-            "",
-            "    files: list[dict[str, Any]] = []",
-            "    for path in sorted(root.rglob('*')):",
-            "        if path.is_symlink():",
-            "            raise RuntimeError(f'GEPA optimizer output contains symlink: {path}')",
-            "        if not path.is_file():",
-            "            continue",
-            "        rel = path.relative_to(root).as_posix()",
-            "        if rel == 'manifest.json':",
-            "            continue",
-            "        files.append({'path': rel, 'sha256': _sha256_file(path), 'size_bytes': path.stat().st_size})",
-            "    tree_text = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(',', ':'))",
-            "    return {",
-            "        'hash_algorithm': 'sha256',",
-            "        'tree_hash': hashlib.sha256(tree_text.encode('utf-8')).hexdigest(),",
-            "        'files': files,",
-            "    }",
-            "",
-            "",
-            "def verify_optimizer_output() -> None:",
-            "    root = optimizer_output_path()",
-            "    manifest_path = root / 'manifest.json'",
-            "    try:",
-            "        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))",
-            "    except Exception as exc:",
-            "        raise RuntimeError('GEPA optimizer manifest cannot be read before load') from exc",
-            "    if not isinstance(manifest, dict):",
-            "        raise RuntimeError('GEPA optimizer manifest must be a JSON object before load')",
-            "    candidate_manifest = load_manifest()",
-            "    gepa_refinement = candidate_manifest.get('gepa_refinement')",
-            "    if not isinstance(gepa_refinement, dict):",
-            "        raise RuntimeError('GEPA candidate manifest is missing GEPA lineage before load')",
-            "    expected_manifest_hash = str(gepa_refinement.get('gepa_optimizer_manifest_sha256') or '')",
-            "    if not expected_manifest_hash:",
-            "        raise RuntimeError('GEPA candidate manifest is missing optimizer manifest hash before load')",
-            "    if _sha256_file(manifest_path) != expected_manifest_hash:",
-            "        raise RuntimeError('GEPA optimizer manifest hash changed before load')",
-            "    declared = manifest.get('output_payload')",
-            "    if not isinstance(declared, dict) or declared.get('hash_algorithm') != 'sha256':",
-            "        raise RuntimeError('GEPA optimizer payload inventory is missing before load')",
-            "    actual = _optimizer_payload_inventory(root)",
-            "    declared_files = declared.get('files')",
-            "    if not isinstance(declared_files, list) or not declared_files:",
-            "        raise RuntimeError('GEPA optimizer payload inventory is empty before load')",
-            "    declared_by_path = {str(item.get('path')): item for item in declared_files if isinstance(item, dict)}",
-            "    actual_by_path = {str(item['path']): item for item in actual['files']}",
-            "    if set(declared_by_path) != set(actual_by_path):",
-            "        raise RuntimeError('GEPA optimizer payload file set changed before load')",
-            "    for rel, actual_item in actual_by_path.items():",
-            "        declared_item = declared_by_path[rel]",
-            "        if declared_item.get('sha256') != actual_item.get('sha256'):",
-            "            raise RuntimeError('GEPA optimizer payload hash changed before load')",
-            "        if declared_item.get('size_bytes') != actual_item.get('size_bytes'):",
-            "            raise RuntimeError('GEPA optimizer payload size changed before load')",
-            "    if declared.get('tree_hash') != actual.get('tree_hash'):",
-            "        raise RuntimeError('GEPA optimizer payload tree hash changed before load')",
-            "    unsafe_pickle_opt_in = os.getenv('DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256', '')",
-            "    if unsafe_pickle_opt_in != expected_manifest_hash:",
-            "        raise RuntimeError('GEPA pickle load requires explicit exact optimizer-manifest SHA-256 opt-in')",
-            "",
-            "",
-            "def build_program() -> dspy.Module:",
-            "    verify_optimizer_output()",
-            "    return dspy.load(str(optimizer_output_path()), allow_pickle=True)",
-            "",
-            "",
-            "def build_student(*, use_cot: bool = False) -> dspy.Module:",
-            "    _ = use_cot",
-            "    return build_program()",
-            "",
-            "",
-            "def run_with_observability(**inputs: object) -> dspy.Prediction:",
-            "    started = configure_observability(run_name='program-runtime', run_kind='program-runtime')",
-            "    end_status = 'FINISHED'",
-            "    try:",
-            "        prediction = build_program()(**inputs)",
-            "        _set_observability_status('passed')",
-            "        return prediction",
-            "    except Exception as exc:",
-            "        end_status = 'FAILED'",
-            "        _set_observability_status('failed', error=exc)",
-            "        raise",
-            "    finally:",
-            "        end_observability_run(started, status=end_status)",
-            "",
-            "",
-            "def intent_summary() -> dict[str, object]:",
-            "    return {",
-            f"        'name': {name!r},",
-            "        'objective': OBJECTIVE,",
-            "        'constraints': list(CONSTRAINTS),",
-            "        'metric': METRIC,",
-            f"        'quality_criteria': {quality_criteria!r},",
-            "        'io': io_spec(),",
-            "        'materialization_scope': {",
-            "            'topology_materialized': True,",
-            "            'current_renderer': 'gepa_optimizer_output_loader',",
-            "        },",
-            "    }",
-            "",
-        ]
+    return render_pickle_free_gepa_program_code(
+        intent,
+        state=state,
+        state_sha256=state_sha256,
+        base_program_code=base_program_code,
+        protected_snapshot=protected_snapshot,
     )
-    if base_program_code is None:
-        return loader_code
-    return base_program_code.rstrip() + "\n\n" + loader_code
 
 
 def _update_manifest_for_gepa_candidate(
@@ -332,9 +87,33 @@ def _update_manifest_for_gepa_candidate(
         raise ProgramRefinementGepaCandidateError(
             "GEPA candidate program must be the source program, not the concept_coverage wrapper"
         )
+    optimizer_dir = candidate_root / "gepa_optimizer_output"
+    try:
+        assert_no_pickle_artifacts(optimizer_dir)
+    except GEPAStateError as exc:
+        raise ProgramRefinementGepaCandidateError(str(exc)) from exc
+    state_path = optimizer_dir / GEPA_STATE_FILENAME
+    validated_state: dict[str, Any] | None = None
+    state_sha256: str | None = None
+    if state_path.exists():
+        try:
+            validated_state = load_gepa_state(optimizer_dir, verify_manifest=True)
+        except GEPAStateError as exc:
+            raise ProgramRefinementGepaCandidateError(str(exc)) from exc
+        state_sha256 = _sha256_file(state_path)
+    protected_snapshot = (
+        _safe_mapping(intent.get("runtime")).get("generated_source_profile")
+        == "protected_snapshot"
+    )
     base_program_code = program_path.read_text(encoding="utf-8")
     program_path.write_text(
-        _render_gepa_program_code(intent, base_program_code=base_program_code),
+        _render_gepa_program_code(
+            intent,
+            state=validated_state,
+            state_sha256=state_sha256,
+            base_program_code=base_program_code,
+            protected_snapshot=protected_snapshot,
+        ),
         encoding="utf-8",
     )
     lineage_path = candidate_root / "gepa_candidate_lineage.json"
@@ -352,6 +131,11 @@ def _update_manifest_for_gepa_candidate(
         "gepa_optimizer_payload_file_count": len(
             optimizer_payload_inventory.get("files") or []
         ),
+        "pickle_free": True,
+        "gepa_state_schema_version": (
+            GEPA_STATE_SCHEMA_VERSION if validated_state is not None else None
+        ),
+        "gepa_state_sha256": state_sha256,
         "authority": "local_gepa_candidate_lineage_only_non_authoritative",
         "non_authority": {
             "automatic_promotion": False,
@@ -384,7 +168,7 @@ def _update_manifest_for_gepa_candidate(
     for surface in surfaces:
         if surface.get("kind") == "program":
             surface["content_hash"] = program_hash
-            surface["renderer"] = "gepa_optimizer_output_loader"
+            surface["renderer"] = GEPA_PICKLE_FREE_RENDERER
     surfaces.extend(
         [
             {
@@ -442,6 +226,11 @@ def _update_manifest_for_gepa_candidate(
         "gepa_optimizer_payload_file_count": len(
             optimizer_payload_inventory.get("files") or []
         ),
+        "pickle_free": True,
+        "gepa_state_schema_version": (
+            GEPA_STATE_SCHEMA_VERSION if validated_state is not None else None
+        ),
+        "gepa_state_sha256": state_sha256,
         "non_authority": {
             "automatic_promotion": False,
             "winner_selection": False,
@@ -855,6 +644,10 @@ def materialize_gepa_refinement_candidate(
         result_out=result_out,
         gepa_result_path=gepa_result_path,
     )
+    try:
+        assert_no_pickle_artifacts(optimizer_root)
+    except GEPAStateError as exc:
+        raise ProgramRefinementGepaCandidateError(str(exc)) from exc
     if outdir.exists():
         raise ProgramRefinementGepaCandidateError(
             f"GEPA candidate output directory already exists: {outdir}"

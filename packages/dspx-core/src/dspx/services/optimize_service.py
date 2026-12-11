@@ -29,6 +29,22 @@ from dspx.services.optimize_gepa_program import (
     _require_trusted_program_path,
     _resolve_program_io,
 )
+from dspx.services.optimize_gepa_state import (
+    GEPA_SERIALIZATION_MODE,
+    GEPA_STATE_SCHEMA_VERSION,
+    load_gepa_program,
+    load_gepa_state,
+    optimizer_output_payload_inventory as _optimizer_output_payload_inventory,
+    save_gepa_state,
+    sha256_file as _sha256_file,
+)
+
+__all__ = [
+    "GEPAResult",
+    "load_gepa_program",
+    "load_gepa_state",
+    "run_gepa_optimize",
+]
 
 
 @dataclass
@@ -43,45 +59,6 @@ class GEPAResult:
     reflection_provider: str
     proposal_config: dict[str, object] | None = None
     run_stats: dict[str, object] | None = None
-
-
-def _sha256_file(path: Path) -> str:
-    import hashlib
-
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _optimizer_output_payload_inventory(root: Path) -> dict[str, Any]:
-    import hashlib
-    import json
-
-    files: list[dict[str, Any]] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
-        if rel == "manifest.json":
-            continue
-        files.append(
-            {
-                "path": rel,
-                "sha256": _sha256_file(path),
-                "size_bytes": path.stat().st_size,
-            }
-        )
-    tree_text = json.dumps(
-        files, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    return {
-        "hash_algorithm": "sha256",
-        "tree_hash": hashlib.sha256(tree_text.encode("utf-8")).hexdigest(),
-        "files": files,
-        "excludes": ["manifest.json"],
-    }
 
 
 def _resolve_optimizer_provider(name: str | None):
@@ -374,9 +351,19 @@ def _run_gepa_optimize_impl(
     )
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Save the whole program so we can load it later without source imports.
-    # DSPy 3.1+ requires: `dspy.load(out_dir, allow_pickle=True)`.
-    compiled.save(str(out_dir), save_program=True)
+    dspy_version = str(getattr(dspy, "__version__", "unknown"))
+    gepa_version = _distribution_version("gepa")
+    dspx_version = _dspx_version()
+    # Persist validated pickle-free JSON predictor state + dependency metadata (no program.pkl).
+    state_artifact = save_gepa_state(
+        compiled,
+        out_dir=out_dir,
+        input_keys=in_keys,
+        output_keys=out_keys,
+        dspy_version=dspy_version,
+        gepa_version=gepa_version,
+        dspx_version=dspx_version,
+    )
 
     # Capture source + manifest for auditability and offline repro.
     source_dir = out_dir / "source"
@@ -398,9 +385,9 @@ def _run_gepa_optimize_impl(
 
     manifest = {
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "dspy_version": getattr(dspy, "__version__", "unknown"),
-        "gepa_version": _distribution_version("gepa"),
-        "dspx_version": _dspx_version(),
+        "dspy_version": dspy_version,
+        "gepa_version": gepa_version,
+        "dspx_version": dspx_version,
         "python": _python_env(),
         "program": {
             "path": str(program_path),
@@ -436,6 +423,9 @@ def _run_gepa_optimize_impl(
             "proposal_config": proposal_config.to_manifest(),
             "run_stats": run_stats,
             "metric_budget_semantics": "iteration_boundary_stop_threshold_not_hard_ceiling",
+            "persistence_format": GEPA_STATE_SCHEMA_VERSION,
+            "serialization": GEPA_SERIALIZATION_MODE,
+            "state_artifact": state_artifact,
         },
         "providers": {
             "student": student_metadata,

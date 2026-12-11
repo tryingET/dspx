@@ -25,6 +25,8 @@ from dspx.services.optimize_service import (
     _import_program_module,
     _resolve_optimizer_provider,
     _run_gepa_optimize_in_process,
+    load_gepa_program,
+    load_gepa_state,
     run_gepa_optimize,
 )
 from dspx.stub_provider import StubProvider
@@ -214,11 +216,25 @@ def test_gepa_optimize_saves_loadable_program(
     payload = manifest["output_payload"]
     assert payload["hash_algorithm"] == "sha256"
     assert payload["tree_hash"]
-    assert {item["path"] for item in payload["files"]}
-    assert "manifest.json" not in {item["path"] for item in payload["files"]}
+    payload_paths = {item["path"] for item in payload["files"]}
+    assert {"gepa_state.json", "metadata.json"} <= payload_paths
+    assert not any(
+        path.endswith((".pkl", ".pickle", ".dill")) for path in payload_paths
+    )
+    assert "manifest.json" not in payload_paths
+    assert not list(res.out_dir.rglob("*.pkl"))
+    assert manifest["gepa"]["persistence_format"] == "dspx-gepa-state-v1"
+    assert manifest["gepa"]["serialization"] == "json_only_no_pickle"
+    state_artifact = manifest["gepa"]["state_artifact"]
+    assert state_artifact["path"] == "gepa_state.json"
+    assert state_artifact["predictor_count"] == 1
 
-    loaded = dspy.load(str(res.out_dir), allow_pickle=True)
+    state = load_gepa_state(res.out_dir)
+    loaded = load_gepa_program(res.out_dir)
     assert not hasattr(loaded, "detailed_results")
+    assert (
+        loaded.predict.signature.instructions == state["predictors"][0]["instructions"]
+    )
     with dspy.context(lm=DSPyTypedLMAdapter(StubProvider())):
         pred = loaded(question="hello")
     assert isinstance(pred, dspy.Prediction)

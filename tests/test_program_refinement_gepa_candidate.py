@@ -266,7 +266,11 @@ def test_program_refine_materialize_gepa_candidate_creates_local_non_authoritati
     assert behavior_episode["sources"][0]["status"] == "failed"
     assert "behavior_results_hash" not in behavior_episode["sources"][0]
     program_code = (outdir / "program.py").read_text(encoding="utf-8")
-    assert "dspy.load" in program_code
+    assert "dspy.load" not in program_code
+    assert "allow_pickle" not in program_code
+    assert "DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256" not in program_code
+    assert "GEPA_STATE_FILENAME" in program_code
+    assert "_apply_gepa_optimized_state" in program_code
     assert "GEPA_OPTIMIZER_OUTPUT_DIR" in program_code
     assert "dspy.Module" in program_code
     assert "lru_cache" not in program_code
@@ -1270,4 +1274,44 @@ def test_materialized_gepa_candidate_passes_program_run_surface_safety(
     assert result.exit_code == 0, result.stdout + result.stderr
     program_source = (outdir / "program.py").read_text(encoding="utf-8")
     assert ".open(" not in program_source
+    assert "dspy.load" not in program_source
+    assert "allow_pickle" not in program_source
     _verify_generated_program_surfaces_safety(outdir)
+
+
+def test_program_refine_materialize_gepa_candidate_refuses_pickle_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    program_root = _materialize_source(tmp_path)
+    gepa_result = _write_ready_gepa_result(tmp_path, program_root)
+    optimizer_root = tmp_path / "program-gepa"
+    (optimizer_root / "program.pkl").write_bytes(b"forbidden pickle bytes")
+    manifest_path = optimizer_root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_payload"] = _optimizer_payload_inventory(optimizer_root)
+    _write_json(manifest_path, manifest)
+    new_hash = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    result_payload = json.loads(gepa_result.read_text(encoding="utf-8"))
+    result_payload["gepa_output"]["manifest_sha256"] = new_hash
+    _write_json(gepa_result, result_payload)
+    monkeypatch.setenv("DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256", new_hash)
+
+    outdir = tmp_path / "program-gepa-candidate-pickle"
+    result = runner.invoke(
+        app,
+        [
+            "program-refine",
+            "materialize-gepa-candidate",
+            "--manifest",
+            str(program_root / "manifest.json"),
+            "--gepa-result",
+            str(gepa_result),
+            "--outdir",
+            str(outdir),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "forbidden pickle artifact" in (result.stdout + result.stderr)
+    assert not outdir.exists()
