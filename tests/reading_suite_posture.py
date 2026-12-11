@@ -27,17 +27,22 @@ READING_SUITE_POSTURE = {
 def reading_suite_posture_context(cache_root: Path) -> Iterator[Path]:
     """Establish the posture for module-scoped generation, then restore.
 
-    Ambient DSPx/MLflow variables would be rejected by admission, and the
-    default shared ``generated/cache`` lets concurrent xdist workers overwrite
-    the entry a candidate receipt is bound to; both are replaced, not relaxed.
+    Ambient DSPx/MLflow variables would be rejected by admission, the default
+    shared ``generated/cache`` lets concurrent xdist workers overwrite the
+    entry a candidate receipt is bound to, and running from the repository root
+    lets spawned workers ingest machine-local ``generated/`` receipts during
+    module synthesis evidence retrieval; all three are isolated, not relaxed.
     """
     cache_root.mkdir(parents=True, exist_ok=True)
+    workdir = cache_root.parent / f"{cache_root.name}-cwd"
+    workdir.mkdir(parents=True, exist_ok=True)
     with pytest.MonkeyPatch.context() as patch:
         for key in [k for k in os.environ if k.startswith(("DSPX_", "MLFLOW_"))]:
             patch.delenv(key)
         for key, value in READING_SUITE_POSTURE.items():
             patch.setenv(key, value)
         patch.setenv("DSPX_CACHE_DIR", str(cache_root))
+        patch.chdir(workdir)
         yield cache_root.resolve()
 
 

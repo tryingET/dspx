@@ -104,3 +104,20 @@ def test_each_activation_gets_its_own_cache(tmp_path):
         with reading_suite_posture_context(tmp_path / name):
             seen.append(cache_dir())
     assert seen[0] != seen[1]
+
+
+def test_working_directory_is_private_to_the_suite(tmp_path):
+    """Scenario: spawned workers must not ingest repo-local ``generated/`` receipts.
+
+    Given the repository root may contain machine-local ``generated/`` receipts
+    When the posture context is entered
+    Then the working directory is an isolated temp directory outside the repo
+    And the prior working directory is restored when it exits
+    """
+    before = Path.cwd().resolve()
+    with reading_suite_posture_context(tmp_path / "cache"):
+        inside = Path.cwd().resolve()
+        assert inside.is_dir()
+        assert not inside.is_relative_to(REPO_ROOT)
+        assert not (inside / "generated").exists()
+    assert Path.cwd().resolve() == before

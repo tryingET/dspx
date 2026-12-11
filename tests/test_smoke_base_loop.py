@@ -24,6 +24,7 @@ def test_smoke_base_loop_materializes_non_authority_playground(tmp_path: Path) -
     )
     fake_ak.chmod(0o755)
 
+    evidence_root = tmp_path / "module-synthesis-evidence"
     env = os.environ.copy()
     env.update(
         {
@@ -31,6 +32,12 @@ def test_smoke_base_loop_materializes_non_authority_playground(tmp_path: Path) -
             "MLFLOW_ENABLE": "0",
             "DSPX_CACHE_DIR": str(tmp_path / "cache"),
             "DSPX_CACHE_ENABLE": "1",
+            "DSPX_MODULE_SYNTHESIS_EVIDENCE_RECEIPTS_PATH": str(
+                evidence_root / "receipts"
+            ),
+            "DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_INDEX_PATH": str(
+                evidence_root / "oracle" / "coordinates.db"
+            ),
             "PATH": f"{fake_bin}{os.pathsep}{env['PATH']}",
         }
     )
