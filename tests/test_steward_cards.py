@@ -64,12 +64,19 @@ def test_loopback_provider_rejects_non_loopback_and_cloud_urls() -> None:
         "http://user:pass@127.0.0.1:8080/generate",
     ):
         with pytest.raises(ValueError):
-            steward_cards.generate_card_from_request(req, mode="loopback", provider_url=bad_url)
+            steward_cards.generate_card_from_request(
+                req, mode="loopback", provider_url=bad_url
+            )
 
 
 def test_loopback_provider_accepts_valid_local_server_and_validates_schema() -> None:
     expected_card = steward_cards.build_recorded_fixture_card(
-        {"target_id": "decision:42", "framework": "compass", "title": "Local loopback test", "repo": "dspx"}
+        {
+            "target_id": "decision:42",
+            "framework": "compass",
+            "title": "Local loopback test",
+            "repo": "dspx",
+        }
     )
     expected_card.pop("provenance", None)
 
@@ -111,7 +118,13 @@ def test_cli_stdin_stdout_bounds_and_modes() -> None:
     env["PYTHONPATH"] = str(REPO_ROOT / "packages" / "dspx-core" / "src")
     proc = subprocess.run(
         [sys.executable, "-m", "dspx.steward_cards", "--mode", "fixture"],
-        input=json.dumps({"target_id": "thread:t-abc123", "framework": "vector", "title": "Need confirm"}),
+        input=json.dumps(
+            {
+                "target_id": "thread:t-abc123",
+                "framework": "vector",
+                "title": "Need confirm",
+            }
+        ),
         capture_output=True,
         text=True,
         env=env,
@@ -123,7 +136,9 @@ def test_cli_stdin_stdout_bounds_and_modes() -> None:
     assert card["generated_by"] == "vector"
 
     # Oversized stdin must fail closed
-    big = json.dumps({"target_id": "task:1", "framework": "vector", "title": "x" * 70_000})
+    big = json.dumps(
+        {"target_id": "task:1", "framework": "vector", "title": "x" * 70_000}
+    )
     proc_big = subprocess.run(
         [sys.executable, "-m", "dspx.steward_cards", "--mode", "fixture"],
         input=big,
@@ -149,7 +164,9 @@ def test_cli_stdin_stdout_bounds_and_modes() -> None:
     assert err_payload["is_live_prediction"] is False
 
 
-def test_descriptive_calibration_joins_typed_targets_and_explicit_denominators() -> None:
+def test_descriptive_calibration_joins_typed_targets_and_explicit_denominators() -> (
+    None
+):
     c_dec = steward_cards.build_recorded_fixture_card(
         {"target_id": "decision:187", "framework": "vector", "title": "Decision 187"}
     )
@@ -161,22 +178,53 @@ def test_descriptive_calibration_joins_typed_targets_and_explicit_denominators()
 
     picks = [
         # Followed recommendation (B) on typed decision:* (no task_id!) -> succeeded
-        {"target_id": "decision:187", "decision_pick": "option:B", "card_digest": d_dec},
+        {
+            "target_id": "decision:187",
+            "decision_pick": "option:B",
+            "card_digest": d_dec,
+        },
         # Overrode recommendation (picked A) on task:8119 -> regressed
-        {"target_id": "task:8119", "task_id": 8119, "decision_pick": "option:A", "card_digest": d_task},
+        {
+            "target_id": "task:8119",
+            "task_id": 8119,
+            "decision_pick": "option:A",
+            "card_digest": d_task,
+        },
         # Missing card digest -> excluded
         {"target_id": "decision:999", "decision_pick": "approve"},
         # Digest mismatch against wrong target -> excluded
-        {"target_id": "decision:999", "decision_pick": "option:B", "card_digest": d_dec},
+        {
+            "target_id": "decision:999",
+            "decision_pick": "option:B",
+            "card_digest": d_dec,
+        },
         # Outcome pending/unknown -> unknown_outcome_unresolved
-        {"target_id": "thread:t-1", "decision_pick": "option:B", "card_digest": steward_cards.compute_card_digest(
-            steward_cards.build_recorded_fixture_card({"target_id": "thread:t-1", "framework": "vector"})
-        )},
+        {
+            "target_id": "thread:t-1",
+            "decision_pick": "option:B",
+            "card_digest": steward_cards.compute_card_digest(
+                steward_cards.build_recorded_fixture_card(
+                    {"target_id": "thread:t-1", "framework": "vector"}
+                )
+            ),
+        },
     ]
-    c_thread = steward_cards.build_recorded_fixture_card({"target_id": "thread:t-1", "framework": "vector"})
+    c_thread = steward_cards.build_recorded_fixture_card(
+        {"target_id": "thread:t-1", "framework": "vector"}
+    )
     outcomes = [
-        {"target_id": "decision:187", "card_digest": d_dec, "outcome": "succeeded", "receipt_ref": "ak-ev-1"},
-        {"target_id": "task:8119", "card_digest": d_task, "outcome": "regressed", "receipt_ref": "ak-ev-2"},
+        {
+            "target_id": "decision:187",
+            "card_digest": d_dec,
+            "outcome": "succeeded",
+            "receipt_ref": "ak-ev-1",
+        },
+        {
+            "target_id": "task:8119",
+            "card_digest": d_task,
+            "outcome": "regressed",
+            "receipt_ref": "ak-ev-2",
+        },
         {"target_id": "thread:t-1", "outcome": "unknown", "receipt_ref": "ak-ev-3"},
         {"target_id": "bad:1", "outcome": "not_a_valid_outcome"},
     ]
@@ -213,9 +261,17 @@ def test_calibration_cli_stdin_invocation() -> None:
     )
     d_dec = steward_cards.compute_card_digest(c_dec)
     payload = {
-        "picks": [{"target_id": "decision:187", "decision_pick": "option:B", "card_digest": d_dec}],
+        "picks": [
+            {
+                "target_id": "decision:187",
+                "decision_pick": "option:B",
+                "card_digest": d_dec,
+            }
+        ],
         "cards": [c_dec],
-        "outcomes": [{"target_id": "decision:187", "card_digest": d_dec, "outcome": "succeeded"}],
+        "outcomes": [
+            {"target_id": "decision:187", "card_digest": d_dec, "outcome": "succeeded"}
+        ],
     }
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT / "packages" / "dspx-core" / "src")

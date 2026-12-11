@@ -742,10 +742,26 @@ def test_soomfon_json_adapter_performs_one_lm_invocation_without_fallback(
                 cache=False,
                 num_retries=0,
                 reasoning_effort="xhigh",
-                timeout=60.0,
-                api_base="https://chatgpt.com/backend-api/codex",
             )
+            self.kwargs["timeout"] = 60.0
+            self.kwargs["api_base"] = "https://chatgpt.com/backend-api/codex"
             self.calls = 0
+
+        def __call__(
+            self,
+            prompt: Any = None,
+            *,
+            cache: bool | None = None,
+            rollout_id: Any = None,
+            **options: Any,
+        ) -> list[str | dict[str, Any] | None]:
+            del cache, rollout_id
+            response = self.forward(
+                prompt=prompt,
+                messages=options.pop("messages", None),
+                **options,
+            )
+            return [response.choices[0].message.content]
 
         def forward(self, prompt=None, messages=None, **kwargs):
             del prompt, messages

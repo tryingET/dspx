@@ -101,12 +101,15 @@ _HISTORICAL_RUNNER_SHA256 = (
 # Historical bytes: 6ea779d0f1af7e8adb2f0a7a4bc499c450b1f890; changes:
 # c617826c (roles/backend), c9a52177 (provider), AK6607/AK6760 typed image
 # transport (typed LM, provider contract/registry/stub, provider), AK6812 chain-free
-# registry replay-fixture refusal. Synthetic characterization ONLY: these fixed
-# current bytes confer no live eligibility or production repin.
+# registry replay-fixture refusal, AK10170/AK10173/AK10175 DSPy 3.5 native lm15
+# migration (typed LM, provider contract/registry, oracle semantic backend), and
+# AK10226 oracle semantic backend LMTransportError unwrapping/size trim. Synthetic
+# characterization ONLY: these fixed current bytes confer no live eligibility or
+# production repin.
 _CURRENT_SOURCE_DELTAS = {
     "packages/dspx-core/src/dspx/dspy_typed_lm.py": (
         "b4b4127ac151e8fbb6b039d7679cf2169244a37b8fa11e5573843e5b8c64b6f1",
-        "e45f7f35d833d4c7616ae83510ee525979de6f06ba827772ad78434f7c758adf",
+        "3f8f1a28fc9a169d11f84d6f0590c3ff5a0e06cd7bd57c2c235ed9fc2ad12685",
     ),
     "packages/dspx-core/src/dspx/model_roles.py": (
         "a7a4dc03afcbc2726d62ab4b11b951bf8d32c069652d34423c3ec08e751015a2",
@@ -118,15 +121,15 @@ _CURRENT_SOURCE_DELTAS = {
     ),
     "packages/dspx-core/src/dspx/provider_contract.py": (
         "b16640fda28a0b8c6188a3781879d44ee4091e27b7968dce6e57e65e7d5f0fb7",
-        "97b11775bad1208cf712da77ead370eea5f8069f7a44844f90a3c506f742c67a",
+        "ce074bc2d01567ebf82af9555aa70e13fc2b9b3a3965d830e3c615b585b24839",
     ),
     "packages/dspx-core/src/dspx/provider_registry.py": (
         "237fa4d9aa1b153bc3ccf45f5676c29b3efcac4ae32575e1935557a34361a6cb",
-        "0caecc59da2c6422bf2efe18464036b1a65e3559eee3fb9cbedaccf0a73892cc",
+        "85fc0ca7ea7a0aeb0ea6a6f310a0aeeb2e72a877a40ce5904d5d66865b96acf2",
     ),
     "packages/dspx-core/src/dspx/services/program_oracle_semantic_backend.py": (
         "ba4c983f12f478f58ef17590b22a68ee241fa8a249f79918de8a2622f6dc60f2",
-        "7f44fdfd6cf71f6137ab223595d1339a2135a1c61b76594e4250e162b003598b",
+        "40b90bfda36a4441238a1596bd271233d18fc7232df6003d59f9c0f5ee62b39c",
     ),
     "packages/dspx-core/src/dspx/stub_provider.py": (
         "30d17deba346b69982451448c5bb6c368584a31829e0b708e6f2480271c26e6d",

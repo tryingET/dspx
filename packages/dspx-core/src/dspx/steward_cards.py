@@ -118,7 +118,9 @@ class CompassDecisionCard:
 
 def compute_card_digest(card: dict[str, Any]) -> str:
     """Canonical SHA-256 hex digest of a validated decision-card/1 payload."""
-    canonical = json.dumps(card, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    canonical = json.dumps(
+        card, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -147,15 +149,21 @@ def validate_decision_card(
 
     target_id = _require_bounded_str(card.get("target_id"), "target_id", 128)
     if expected_target_id is not None and target_id != expected_target_id:
-        raise ValueError(f"target_id mismatch: expected '{expected_target_id}', got '{target_id}'")
+        raise ValueError(
+            f"target_id mismatch: expected '{expected_target_id}', got '{target_id}'"
+        )
 
     generated_by = _require_bounded_str(card.get("generated_by"), "generated_by", 32)
     if generated_by not in ALLOWED_FRAMEWORKS:
         raise ValueError(f"generated_by must be one of {sorted(ALLOWED_FRAMEWORKS)}")
     if expected_framework is not None and generated_by != expected_framework:
-        raise ValueError(f"generated_by mismatch: expected '{expected_framework}', got '{generated_by}'")
+        raise ValueError(
+            f"generated_by mismatch: expected '{expected_framework}', got '{generated_by}'"
+        )
 
-    reversal_condition = _require_bounded_str(card.get("reversal_condition"), "reversal_condition", MAX_LONG_TEXT)
+    reversal_condition = _require_bounded_str(
+        card.get("reversal_condition"), "reversal_condition", MAX_LONG_TEXT
+    )
     raw_options = card.get("options")
     if not isinstance(raw_options, list) or not (2 <= len(raw_options) <= 6):
         raise ValueError("options must be a list of 2..6 objects")
@@ -169,17 +177,26 @@ def validate_decision_card(
         if oid in seen_ids:
             raise ValueError(f"duplicate option id '{oid}'")
         seen_ids.add(oid)
-        reversibility = _require_bounded_str(opt.get("reversibility"), f"options[{idx}].reversibility", 64)
+        reversibility = _require_bounded_str(
+            opt.get("reversibility"), f"options[{idx}].reversibility", 64
+        )
         clean_opt = {
             "id": oid,
-            "label": _require_bounded_str(opt.get("label"), f"options[{idx}].label", MAX_SHORT_TEXT),
+            "label": _require_bounded_str(
+                opt.get("label"), f"options[{idx}].label", MAX_SHORT_TEXT
+            ),
             "reversibility": reversibility,
-            "order_1": _require_bounded_str(opt.get("order_1"), f"options[{idx}].order_1", MAX_LONG_TEXT),
-            "order_2": _require_bounded_str(opt.get("order_2"), f"options[{idx}].order_2", MAX_LONG_TEXT),
-            "order_3": _require_bounded_str(opt.get("order_3"), f"options[{idx}].order_3", MAX_LONG_TEXT),
+            **{
+                k: _require_bounded_str(
+                    opt.get(k), f"options[{idx}].{k}", MAX_LONG_TEXT
+                )
+                for k in ("order_1", "order_2", "order_3")
+            },
         }
         if opt.get("sacrifices") is not None and str(opt.get("sacrifices")).strip():
-            clean_opt["sacrifices"] = _require_bounded_str(opt.get("sacrifices"), f"options[{idx}].sacrifices", MAX_LONG_TEXT)
+            clean_opt["sacrifices"] = _require_bounded_str(
+                opt.get("sacrifices"), f"options[{idx}].sacrifices", MAX_LONG_TEXT
+            )
         clean_options.append(clean_opt)
 
     recommended = _require_bounded_str(card.get("recommended"), "recommended", 16)
@@ -190,23 +207,28 @@ def validate_decision_card(
         "schema": SCHEMA_VERSION,
         "target_id": target_id,
         "generated_by": generated_by,
-        "generator_version": _require_bounded_str(card.get("generator_version", GENERATOR_VERSION), "generator_version", 64),
+        "generator_version": _require_bounded_str(
+            card.get("generator_version", GENERATOR_VERSION), "generator_version", 64
+        ),
         "recommended": recommended,
         "reversal_condition": reversal_condition,
         "options": clean_options,
     }
-    if card.get("cheapest_probe") is not None and str(card.get("cheapest_probe")).strip():
-        result["cheapest_probe"] = _require_bounded_str(card.get("cheapest_probe"), "cheapest_probe", MAX_LONG_TEXT)
-    if card.get("unknowns") is not None:
-        raw_unk = card["unknowns"]
-        if not isinstance(raw_unk, list) or len(raw_unk) > 12:
-            raise ValueError("unknowns must be a list of at most 12 strings")
-        result["unknowns"] = [_require_bounded_str(u, "unknowns[]", 300) for u in raw_unk]
-    if card.get("falsifying_checks") is not None:
-        raw_fc = card["falsifying_checks"]
-        if not isinstance(raw_fc, list) or len(raw_fc) > 12:
-            raise ValueError("falsifying_checks must be a list of at most 12 strings")
-        result["falsifying_checks"] = [_require_bounded_str(c, "falsifying_checks[]", 300) for c in raw_fc]
+    if (
+        card.get("cheapest_probe") is not None
+        and str(card.get("cheapest_probe")).strip()
+    ):
+        result["cheapest_probe"] = _require_bounded_str(
+            card.get("cheapest_probe"), "cheapest_probe", MAX_LONG_TEXT
+        )
+    for field_name in ("unknowns", "falsifying_checks"):
+        if card.get(field_name) is not None:
+            raw_items = card[field_name]
+            if not isinstance(raw_items, list) or len(raw_items) > 12:
+                raise ValueError(f"{field_name} must be a list of at most 12 strings")
+            result[field_name] = [
+                _require_bounded_str(item, f"{field_name}[]", 300) for item in raw_items
+            ]
     if isinstance(card.get("provenance"), dict):
         result["provenance"] = card["provenance"]
     return result
@@ -340,11 +362,17 @@ def _assert_loopback_url(url: str) -> str:
 
 
 class _NoRedirectHandler(urllib_request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
-        raise urllib_error.HTTPError(req.full_url, code, "redirects refused for loopback provider", headers, fp)
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
+        raise urllib_error.HTTPError(
+            req.full_url, code, "redirects refused for loopback provider", headers, fp
+        )
 
 
-def invoke_loopback_provider(req: dict[str, Any], *, provider_url: str, timeout: float = 10.0) -> dict[str, Any]:
+def invoke_loopback_provider(
+    req: dict[str, Any], *, provider_url: str, timeout: float = 10.0
+) -> dict[str, Any]:
     """Call an explicitly configured loopback HTTP provider with zero cloud fallback."""
     url = _assert_loopback_url(provider_url)
     target_id = _require_bounded_str(req.get("target_id"), "target_id", 128)
@@ -362,7 +390,9 @@ def invoke_loopback_provider(req: dict[str, Any], *, provider_url: str, timeout:
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
-    opener = urllib_request.build_opener(urllib_request.ProxyHandler({}), _NoRedirectHandler())
+    opener = urllib_request.build_opener(
+        urllib_request.ProxyHandler({}), _NoRedirectHandler()
+    )
     with opener.open(http_req, timeout=timeout) as resp:
         raw = resp.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
     if len(raw) > MAX_PROVIDER_RESPONSE_BYTES:
@@ -377,7 +407,9 @@ def invoke_loopback_provider(req: dict[str, Any], *, provider_url: str, timeout:
                 "is_live_prediction": True,
             },
         )
-    return validate_decision_card(parsed, expected_target_id=target_id, expected_framework=framework)
+    return validate_decision_card(
+        parsed, expected_target_id=target_id, expected_framework=framework
+    )
 
 
 def generate_card_from_request(
@@ -398,7 +430,9 @@ def generate_card_from_request(
         )
     if mode == "loopback":
         if not provider_url:
-            raise ValueError("--provider-url is required for --mode loopback (no cloud fallback)")
+            raise ValueError(
+                "--provider-url is required for --mode loopback (no cloud fallback)"
+            )
         return invoke_loopback_provider(req, provider_url=provider_url, timeout=timeout)
     raise ValueError(f"unsupported mode '{mode}'")
 
@@ -416,10 +450,22 @@ def _read_bounded_stdin() -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Bounded stdin/stdout JSON CLI for Steward decision-card/1")
-    parser.add_argument("--mode", choices=["fixture", "stub", "loopback"], default="fixture")
-    parser.add_argument("--provider-url", help="Explicit loopback http://127.0.0.1:... provider URL (loopback mode only)")
-    parser.add_argument("--timeout", type=float, default=10.0, help="Loopback provider timeout in seconds")
+    parser = argparse.ArgumentParser(
+        description="Bounded stdin/stdout JSON CLI for Steward decision-card/1"
+    )
+    parser.add_argument(
+        "--mode", choices=["fixture", "stub", "loopback"], default="fixture"
+    )
+    parser.add_argument(
+        "--provider-url",
+        help="Explicit loopback http://127.0.0.1:... provider URL (loopback mode only)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        help="Loopback provider timeout in seconds",
+    )
     args = parser.parse_args(argv)
 
     try:

@@ -357,6 +357,22 @@ def _observed_attempt(lm: DSPyTypedLMAdapter) -> dict[str, Any]:
     }
 
 
+def _transport_error_code(exc: BaseException) -> str:
+    allowed = {
+        EffectDisposition.PREFLIGHT_REJECTED.value,
+        EffectDisposition.COMPLETED_FAILURE.value,
+        EffectDisposition.EFFECT_INDETERMINATE.value,
+    }
+    current: BaseException | None = exc
+    for _ in range(4):
+        if current is None:
+            break
+        if (code := getattr(current, "code", None)) in allowed:
+            return str(code)
+        current = current.__cause__ or current.__context__
+    return str(getattr(exc, "code", "") or "")
+
+
 class TypedProviderOracleSemanticBackend:
     """One-shot live Oracle semantics over the typed ``openai-compatible`` port.
 
@@ -422,12 +438,13 @@ class TypedProviderOracleSemanticBackend:
         )
 
     def analyze(self, request: OracleSemanticRequest) -> OracleSemanticResult:
+        from dspy import LMTransportError
         from dspy.lm15 import (
             Message as LMMessage,
             Request as LMRequest,
             Response as LMResponse,
             TextPart as LMTextPart,
-            TransportError as LMTransportError,
+            TransportError as LM15TransportError,
         )
 
         if self._indeterminate:
@@ -447,15 +464,8 @@ class TypedProviderOracleSemanticBackend:
                 messages=(LMMessage(role="user", parts=(LMTextPart(text=prompt),)),),
             )
             response = self.lm(typed_request)
-        except LMTransportError as exc:
-            code = str(getattr(exc, "code", "") or "")
-            if code not in {
-                EffectDisposition.PREFLIGHT_REJECTED.value,
-                EffectDisposition.COMPLETED_FAILURE.value,
-                EffectDisposition.EFFECT_INDETERMINATE.value,
-            }:
-                cause = getattr(exc, "__cause__", None)
-                code = str(getattr(cause, "code", "") or code)
+        except (LMTransportError, LM15TransportError) as exc:
+            code = _transport_error_code(exc)
             observed = _observed_attempt(self.lm)
             if code == EffectDisposition.EFFECT_INDETERMINATE.value or (
                 observed.get("terminal_effect")
@@ -592,16 +602,14 @@ class FixtureReplayOracleSemanticBackend:
                 "Oracle semantic fixture entries must be an object keyed by request_sha256"
             )
         for request_sha256, entry in entries.items():
-            if not isinstance(request_sha256, str) or len(request_sha256) != 64:
+            if (
+                not isinstance(request_sha256, str)
+                or len(request_sha256) != 64
+                or any(ch not in "0123456789abcdefABCDEF" for ch in request_sha256)
+            ):
                 raise ProgramOracleSemanticBackendError(
                     "Oracle semantic fixture entry key must be a SHA-256 hex digest"
                 )
-            try:
-                int(request_sha256, 16)
-            except ValueError as exc:
-                raise ProgramOracleSemanticBackendError(
-                    "Oracle semantic fixture entry key must be a SHA-256 hex digest"
-                ) from exc
             if not isinstance(entry, dict):
                 raise ProgramOracleSemanticBackendError(
                     "Oracle semantic fixture entry must be an object"
@@ -624,28 +632,17 @@ class FixtureReplayOracleSemanticBackend:
 
     def analyze(self, request: OracleSemanticRequest) -> OracleSemanticResult:
         payload, fixture_sha256 = self._load()
-        entries = payload.get("entries")
-        if not isinstance(entries, dict):
-            raise ProgramOracleSemanticBackendError(
-                "Oracle semantic fixture entries must be an object keyed by request_sha256"
-            )
-        entry = entries.get(request.request_sha256)
+        entry = payload["entries"].get(request.request_sha256)
         if not isinstance(entry, dict):
             raise ProgramOracleSemanticBackendError(
                 "Oracle semantic fixture has no entry for request_sha256 "
                 f"{request.request_sha256}"
             )
-        recorded_hash = entry.get("request_sha256")
-        if recorded_hash != request.request_sha256:
+        if entry.get("request_sha256") != request.request_sha256:
             raise ProgramOracleSemanticBackendError(
                 "Oracle semantic fixture entry request_sha256 mismatch"
             )
-        analysis_raw = entry.get("analysis")
-        if not isinstance(analysis_raw, dict):
-            raise ProgramOracleSemanticBackendError(
-                "Oracle semantic fixture entry.analysis must be an object"
-            )
-        analysis = OracleSemanticAnalysis.from_mapping(analysis_raw)
+        analysis = OracleSemanticAnalysis.from_mapping(entry["analysis"])
         return OracleSemanticResult(
             request_sha256=request.request_sha256,
             backend_kind="fixture-replay",
@@ -748,38 +745,29 @@ def preflight_program_oracle_semantic_backend(
         backend = FixtureReplayOracleSemanticBackend(
             fixture_path=Path(fixture_path), preferred_model=preferred_model
         )
+        resolved_fixture = str(Path(fixture_path).expanduser().resolve())
         try:
-            fixture_sha256 = backend.preflight()
+            check: dict[str, Any] = {
+                "name": "fixture",
+                "ok": True,
+                "fixture_sha256": backend.preflight(),
+            }
+            ready = True
         except Exception as exc:
-            return OracleSemanticPreflight(
-                ready=False,
-                backend_kind=backend_kind,
-                preferred_model=preferred_model,
-                configured_provider=None,
-                configured_model=None,
-                fixture_path=str(Path(fixture_path).expanduser().resolve()),
-                checks=(
-                    {
-                        "name": "fixture",
-                        "ok": False,
-                        "detail": sanitize_diagnostic_text(str(exc)),
-                    },
-                ),
-            )
+            check = {
+                "name": "fixture",
+                "ok": False,
+                "detail": sanitize_diagnostic_text(str(exc)),
+            }
+            ready = False
         return OracleSemanticPreflight(
-            ready=True,
+            ready=ready,
             backend_kind=backend_kind,
             preferred_model=preferred_model,
             configured_provider=None,
             configured_model=None,
-            fixture_path=str(Path(fixture_path).expanduser().resolve()),
-            checks=(
-                {
-                    "name": "fixture",
-                    "ok": True,
-                    "fixture_sha256": fixture_sha256,
-                },
-            ),
+            fixture_path=resolved_fixture,
+            checks=(check,),
         )
 
     env = os.environ if environ is None else environ

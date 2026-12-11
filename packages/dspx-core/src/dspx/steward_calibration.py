@@ -23,7 +23,9 @@ from dspx.steward_cards import compute_card_digest, validate_decision_card
 
 CALIBRATION_SCHEMA = "steward.calibration-scorecard/1"
 MAX_STDIN_BYTES = 262_144
-VALID_OUTCOMES = frozenset({"succeeded", "regressed", "reversed", "inconclusive", "unknown"})
+VALID_OUTCOMES = frozenset(
+    {"succeeded", "regressed", "reversed", "inconclusive", "unknown"}
+)
 RESOLVED_OUTCOMES = frozenset({"succeeded", "regressed", "reversed"})
 
 
@@ -38,7 +40,9 @@ def _extract_target_id(record: dict[str, Any]) -> str | None:
     return None
 
 
-def _index_cards(cards_raw: list[Any]) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]], int]:
+def _index_cards(
+    cards_raw: list[Any],
+) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]], int]:
     """Index cards by (target_id, digest) and by digest alone."""
     by_target_digest: dict[tuple[str, str], dict[str, Any]] = {}
     by_digest: dict[str, dict[str, Any]] = {}
@@ -55,7 +59,11 @@ def _index_cards(cards_raw: list[Any]) -> tuple[dict[tuple[str, str], dict[str, 
             invalid_cards += 1
             continue
         digest = compute_card_digest(validated)
-        if isinstance(supplied_digest, str) and supplied_digest.strip() and supplied_digest.strip() != digest:
+        if (
+            isinstance(supplied_digest, str)
+            and supplied_digest.strip()
+            and supplied_digest.strip() != digest
+        ):
             invalid_cards += 1
             continue
         entry = {"card": validated, "digest": digest}
@@ -74,13 +82,19 @@ def _index_outcomes(outcomes_raw: list[Any]) -> tuple[dict[str, dict[str, Any]],
             continue
         target_id = _extract_target_id(rec)
         outcome = rec.get("outcome")
-        if not target_id or not isinstance(outcome, str) or outcome.strip() not in VALID_OUTCOMES:
+        if (
+            not target_id
+            or not isinstance(outcome, str)
+            or outcome.strip() not in VALID_OUTCOMES
+        ):
             invalid_receipts += 1
             continue
         by_target[target_id] = {
             "target_id": target_id,
             "outcome": outcome.strip(),
-            "card_digest": rec.get("card_digest") if isinstance(rec.get("card_digest"), str) else None,
+            "card_digest": rec.get("card_digest")
+            if isinstance(rec.get("card_digest"), str)
+            else None,
             "receipt_ref": str(rec.get("receipt_ref") or ""),
         }
     return by_target, invalid_receipts
@@ -103,8 +117,12 @@ def _empty_bucket() -> dict[str, Any]:
 def _finalize_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
     fc = bucket["followed_recommendation_count"]
     oc = bucket["overrode_recommendation_count"]
-    bucket["followed_succeeded_rate"] = round(bucket["followed_succeeded_count"] / fc, 4) if fc > 0 else None
-    bucket["overrode_succeeded_rate"] = round(bucket["overrode_succeeded_count"] / oc, 4) if oc > 0 else None
+    bucket["followed_succeeded_rate"] = (
+        round(bucket["followed_succeeded_count"] / fc, 4) if fc > 0 else None
+    )
+    bucket["overrode_succeeded_rate"] = (
+        round(bucket["overrode_succeeded_count"] / oc, 4) if oc > 0 else None
+    )
     return bucket
 
 
@@ -142,7 +160,11 @@ def calibrate_picks(
             continue
         target_id = _extract_target_id(pick)
         decision_pick = pick.get("decision_pick")
-        if not target_id or not isinstance(decision_pick, str) or not decision_pick.strip():
+        if (
+            not target_id
+            or not isinstance(decision_pick, str)
+            or not decision_pick.strip()
+        ):
             denominators["excluded_invalid_pick"] += 1
             continue
         decision_pick = decision_pick.strip()
@@ -237,17 +259,26 @@ def _load_json_file(path: str) -> list[Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Descriptive calibration scorecard CLI (picks + cards + outcomes)")
-    parser.add_argument("--picks", help="Path to picks.json (if omitted, read combined JSON object from stdin)")
+    parser = argparse.ArgumentParser(
+        description="Descriptive calibration scorecard CLI (picks + cards + outcomes)"
+    )
+    parser.add_argument(
+        "--picks",
+        help="Path to picks.json (if omitted, read combined JSON object from stdin)",
+    )
     parser.add_argument("--cards", help="Path to decision-cards JSON file")
     parser.add_argument("--outcomes", help="Path to outcome receipts JSON file")
-    parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output")
+    parser.add_argument(
+        "--pretty", action="store_true", help="Pretty-print JSON output"
+    )
     args = parser.parse_args(argv)
 
     try:
         if args.picks or args.cards or args.outcomes:
             if not (args.picks and args.cards and args.outcomes):
-                raise ValueError("--picks, --cards, and --outcomes must all be provided together")
+                raise ValueError(
+                    "--picks, --cards, and --outcomes must all be provided together"
+                )
             picks = _load_json_file(args.picks)
             cards = _load_json_file(args.cards)
             outcomes = _load_json_file(args.outcomes)
@@ -257,18 +288,34 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(f"stdin payload exceeds {MAX_STDIN_BYTES} bytes")
             payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, dict):
-                raise ValueError("stdin JSON must be an object with picks, cards, and outcomes lists")
+                raise ValueError(
+                    "stdin JSON must be an object with picks, cards, and outcomes lists"
+                )
             picks = payload.get("picks", [])
             cards = payload.get("cards", [])
             outcomes = payload.get("outcomes", [])
-            if not (isinstance(picks, list) and isinstance(cards, list) and isinstance(outcomes, list)):
+            if not (
+                isinstance(picks, list)
+                and isinstance(cards, list)
+                and isinstance(outcomes, list)
+            ):
                 raise ValueError("picks, cards, and outcomes must each be JSON lists")
 
         scorecard = calibrate_picks(picks=picks, cards=cards, outcomes=outcomes)
-        sys.stdout.write(json.dumps(scorecard, indent=2 if args.pretty else None, sort_keys=True, ensure_ascii=True) + "\n")
+        sys.stdout.write(
+            json.dumps(
+                scorecard,
+                indent=2 if args.pretty else None,
+                sort_keys=True,
+                ensure_ascii=True,
+            )
+            + "\n"
+        )
         return 0
     except Exception as exc:
-        sys.stderr.write(json.dumps({"error": str(exc)}, sort_keys=True, ensure_ascii=True) + "\n")
+        sys.stderr.write(
+            json.dumps({"error": str(exc)}, sort_keys=True, ensure_ascii=True) + "\n"
+        )
         return 2
 
 

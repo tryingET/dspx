@@ -35,9 +35,7 @@ def test_create_soma_uses_canonical_loopback_and_lm15_engine() -> None:
     assert isinstance(lm.provider, OpenAICompatibleProvider)
     assert lm.provider.model == SOMA_DEFAULT_MODEL
     assert (
-        lm.provider.base_endpoint
-        == SOMA_DEFAULT_BASE_URL
-        == "http://127.0.0.1:1200/v1"
+        lm.provider.base_endpoint == SOMA_DEFAULT_BASE_URL == "http://127.0.0.1:1200/v1"
     )
 
 

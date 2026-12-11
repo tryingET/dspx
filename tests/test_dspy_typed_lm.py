@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 from threading import Event, Thread
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 import uuid
 
 import dspy
@@ -653,7 +653,7 @@ def _affordance_variants(lm: Any, session: Any, baseline: Any, fixture: str):
     def source(**kwargs: Any) -> Any:
         return swap(lambda: LMImagePart(media_type="image/png", **kwargs))
 
-    def moved(role: str) -> Any:
+    def moved(role: Literal["system", "user", "assistant", "tool", "developer"]) -> Any:
         def call() -> Any:
             bare = replace(user, parts=rest)
             if role == "system":
