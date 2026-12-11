@@ -25,7 +25,6 @@
   "packages/dspx-core/src/dspx/services/mermaid_workflow_service.py": 761,
   "packages/dspx-core/src/dspx/services/module_synthesis_evidence.py": 5571,
   "packages/dspx-core/src/dspx/services/module_synthesis_quality.py": 634,
-  "packages/dspx-core/src/dspx/services/optimize_service.py": 696,
   "packages/dspx-core/src/dspx/services/program_activation_packet.py": 1938,
   "packages/dspx-core/src/dspx/services/program_adjudication_publication.py": 1161,
   "packages/dspx-core/src/dspx/services/program_architecture.py": 848,

@@ -4,11 +4,9 @@
 
 from __future__ import annotations
 
-from _thread import RLock as ReentrantLock
-
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple, cast
+from typing import Any, Dict, List, Literal, Optional, cast
 
 from dspx.services.gepa_proposal_policy import (
     GEPAProposalConfig,
@@ -19,9 +17,18 @@ from dspx.services.gepa_proposal_policy import (
     validate_gepa_budget,
     validate_num_threads,
 )
-from dspx.services.python_import_guard import suppress_bytecode_writes
-
-_PROGRAM_IMPORT_LOCK = ReentrantLock()
+from dspx.services.optimize_gepa_evaluation import (
+    _default_gepa_metric,
+    _load_records,
+    _make_examples,
+)
+from dspx.services.optimize_gepa_program import (
+    _build_student,
+    _import_program_module,
+    _normalize_output_from_program,
+    _require_trusted_program_path,
+    _resolve_program_io,
+)
 
 
 @dataclass
@@ -36,300 +43,6 @@ class GEPAResult:
     reflection_provider: str
     proposal_config: dict[str, object] | None = None
     run_stats: dict[str, object] | None = None
-
-
-def _trusted_program_roots() -> List[Path]:
-    from dspx.security import trusted_path_roots
-
-    # Deliberately do not trust world-writable temp directories by default.
-    # Tests and callers that generate programs outside the repo must opt in via
-    # DSPX_TRUSTED_PROGRAM_ROOTS.
-    return trusted_path_roots(env_var="DSPX_TRUSTED_PROGRAM_ROOTS")
-
-
-def _require_trusted_program_path(program_path: Path) -> Path:
-    from dspx.security import require_path_under_roots
-
-    try:
-        return require_path_under_roots(
-            program_path, _trusted_program_roots(), label="Program path"
-        )
-    except ValueError as exc:
-        raise ValueError(
-            f"{exc}. Use DSPX_TRUSTED_PROGRAM_ROOTS to allow additional roots."
-        ) from exc
-
-
-def _import_program_module(program_path: Path) -> object:
-    import importlib.util
-    import sys
-
-    program_path = _require_trusted_program_path(program_path)
-    spec = importlib.util.spec_from_file_location(program_path.stem, program_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Failed to import program module from {program_path}")
-    with _PROGRAM_IMPORT_LOCK, suppress_bytecode_writes():
-        mod = importlib.util.module_from_spec(spec)
-        # Keep optimization observational over the trusted source candidate. The
-        # imported program and sibling modules must not create __pycache__ there.
-        previous_program_module = sys.modules.get(spec.name)
-        sys.modules[spec.name] = mod
-        program_dir = str(program_path.parent)
-        inserted = False
-        if program_dir not in sys.path:
-            sys.path.insert(0, program_dir)
-            inserted = True
-        sibling_module_names = [
-            path.stem
-            for path in program_path.parent.glob("*.py")
-            if path.stem != program_path.stem
-        ]
-        previous_siblings = {
-            name: sys.modules.get(name) for name in sibling_module_names
-        }
-        # Generated programs import their siblings by generic process-global names
-        # (module, signature). Evict any cached namesake first, or the program
-        # binds a stranger's module instead of the file beside it.
-        for name in sibling_module_names:
-            sys.modules.pop(name, None)
-        try:
-            spec.loader.exec_module(mod)
-        finally:
-            if previous_program_module is None:
-                sys.modules.pop(spec.name, None)
-            else:
-                sys.modules[spec.name] = previous_program_module
-            if inserted:
-                try:
-                    sys.path.remove(program_dir)
-                except ValueError:
-                    pass
-            for name in sibling_module_names:
-                previous = previous_siblings.get(name)
-                if previous is None:
-                    sys.modules.pop(name, None)
-                else:
-                    sys.modules[name] = previous
-        return mod
-
-
-def _build_student(mod: object) -> object:
-    if hasattr(mod, "build_student") and callable(getattr(mod, "build_student")):
-        return getattr(mod, "build_student")()
-    raise RuntimeError(
-        "Program file must export build_student() -> dspy.Module for GEPA optimization"
-    )
-
-
-def _io_spec_from_program(mod: object) -> Optional[Tuple[List[str], List[str]]]:
-    io_spec = getattr(mod, "io_spec", None)
-    if io_spec is None or not callable(io_spec):
-        return None
-    spec = io_spec()
-    if isinstance(spec, tuple) and len(spec) == 2:
-        inputs, outputs = spec
-        if isinstance(inputs, list) and isinstance(outputs, list):
-            return inputs, outputs
-    if isinstance(spec, dict):
-        inputs = spec.get("inputs")
-        outputs = spec.get("outputs")
-        if isinstance(inputs, list) and isinstance(outputs, list):
-            return inputs, outputs
-    raise RuntimeError(
-        "io_spec() must return (inputs: list[str], outputs: list[str]) or "
-        "{'inputs': [...], 'outputs': [...]}."
-    )
-
-
-def _output_weights_from_program(mod: object) -> Optional[Dict[str, float]]:
-    fn = getattr(mod, "output_weights", None)
-    if fn is None or not callable(fn):
-        return None
-    raw = fn()
-    if not isinstance(raw, dict):
-        raise RuntimeError("output_weights() must return dict[str, float]")
-    out: Dict[str, float] = {}
-    for k, v in raw.items():
-        if not isinstance(k, str):
-            raise RuntimeError("output_weights() keys must be strings")
-        try:
-            out[k] = float(v)
-        except Exception as e:
-            raise RuntimeError(f"output_weights[{k!r}] is not a float") from e
-    return out
-
-
-def _normalize_output_from_program(
-    mod: object,
-) -> Optional[Callable[[str, str, str, Optional[str], object], Tuple[str, str]]]:
-    """
-    Optional program hook:
-      normalize_output(key, gold: str, pred: str, pred_name: str|None, pred_trace) -> (gold, pred)
-    """
-    fn = getattr(mod, "normalize_output", None)
-    if fn is None or not callable(fn):
-        return None
-    return fn
-
-
-def _infer_io_from_student(student: object) -> Tuple[List[str], List[str]]:
-    # We intentionally keep the first GEPA slice narrow:
-    # require a `student.predict` with a DSPy signature for field discovery.
-    predict = getattr(student, "predict", None)
-    sig = getattr(predict, "signature", None)
-    input_fields = getattr(sig, "input_fields", None)
-    output_fields = getattr(sig, "output_fields", None)
-    if not isinstance(input_fields, dict) or not isinstance(output_fields, dict):
-        raise RuntimeError(
-            "Student module must expose .predict.signature.input_fields/output_fields"
-        )
-    input_keys = [str(key) for key in input_fields.keys()]
-    output_keys = [str(key) for key in output_fields.keys()]
-    return input_keys, output_keys
-
-
-def _load_records(path: Path, *, nrows: Optional[int] = None) -> List[Dict[str, Any]]:
-    from dspx.adapters.datasets import CSVDataset, ParquetDataset
-
-    lower = path.name.lower()
-    if lower.endswith(".csv"):
-        return CSVDataset(path, nrows=nrows).load()
-    if lower.endswith(".parquet"):
-        return ParquetDataset(path, nrows=nrows).load()
-    raise ValueError("Unsupported dataset type (expected .csv or .parquet)")
-
-
-def _make_examples(
-    records: Iterable[Dict[str, Any]],
-    *,
-    input_keys: List[str],
-    output_keys: List[str],
-) -> List[object]:
-    import dspy
-
-    out: List[object] = []
-    for i, r in enumerate(records):
-        missing = [k for k in ([*input_keys, *output_keys]) if k not in r]
-        if missing:
-            raise KeyError(f"Missing keys {missing} at row {i}")
-        ex = dspy.Example(**{k: r[k] for k in ([*input_keys, *output_keys])})
-        ex = ex.with_inputs(*input_keys)
-        out.append(ex)
-    return out
-
-
-def _tokenize(s: str) -> List[str]:
-    import re
-
-    return [t for t in re.findall(r"[A-Za-z0-9_]+", s.lower()) if t]
-
-
-def _f1_score(gold: str, pred: str) -> float:
-    from collections import Counter
-
-    g = _tokenize(gold)
-    p = _tokenize(pred)
-    if not g and not p:
-        return 1.0
-    if not g or not p:
-        return 0.0
-    cg = Counter(g)
-    cp = Counter(p)
-    overlap = sum((cg & cp).values())
-    prec = overlap / max(1, len(p))
-    rec = overlap / max(1, len(g))
-    if prec + rec == 0.0:
-        return 0.0
-    return 2.0 * prec * rec / (prec + rec)
-
-
-def _trace_hint(pred_trace: object) -> str:
-    if pred_trace is None:
-        return ""
-    for attr in ("steps", "events", "trace"):
-        try:
-            v = getattr(pred_trace, attr, None)
-            if isinstance(v, list):
-                return f" trace_{attr}_len={len(v)}"
-        except Exception:
-            pass
-    return " trace=1"
-
-
-def _default_gepa_metric(
-    output_keys: List[str],
-    *,
-    metric_name: str,
-    output_weights: Dict[str, float],
-    normalize_output: Optional[
-        Callable[[str, str, str, Optional[str], object], Tuple[str, str]]
-    ],
-):
-    from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
-
-    def metric_fn(gold, pred, *args, **kwargs):
-        # DSPy metric call conventions vary by version:
-        # - newer: metric(gold, pred)
-        # - older/GEPA: metric(gold, pred, trace, pred_name, pred_trace)
-        pred_name = None
-        pred_trace = None
-        try:
-            if len(args) >= 3:
-                _trace, pred_name, pred_trace = args[0], args[1], args[2]
-            else:
-                pred_name = kwargs.get("pred_name")
-                pred_trace = kwargs.get("pred_trace")
-                _trace = kwargs.get("trace")
-        except Exception:
-            pass
-        weighted = 0.0
-        weight_sum = 0.0
-        feedback_lines: List[str] = []
-        for k in output_keys:
-            try:
-                gold_val = getattr(gold, k)
-            except Exception:
-                gold_val = gold[k]
-            try:
-                pred_val = getattr(pred, k)
-            except Exception:
-                pred_val = pred.get(k) if hasattr(pred, "get") else None
-
-            g = str(gold_val).strip()
-            p = str(pred_val).strip() if pred_val is not None else ""
-
-            if normalize_output is not None:
-                try:
-                    g, p = normalize_output(k, g, p, pred_name, pred_trace)
-                except Exception:
-                    # Best-effort; normalizers must not break optimization.
-                    pass
-
-            if metric_name == "exact":
-                s = 1.0 if p == g else 0.0
-            elif metric_name == "contains":
-                s = 1.0 if (g.lower() in p.lower()) else 0.0
-            elif metric_name == "f1":
-                s = _f1_score(g, p)
-            else:
-                raise ValueError("metric must be one of: exact, contains, f1")
-
-            w = float(output_weights.get(k, 1.0))
-            if w < 0:
-                raise ValueError("output weights must be >= 0")
-            weighted += w * float(s)
-            weight_sum += w
-            if s >= 0.999:
-                feedback_lines.append(f"{k}: ok")
-            else:
-                feedback_lines.append(f"{k}: expected={g!r} got={p!r}")
-
-        score = weighted / weight_sum if weight_sum > 0 else 0.0
-        prefix = f"predictor={pred_name}" if pred_name else "predictor=<program>"
-        fb = f"{prefix}{_trace_hint(pred_trace)} " + " ; ".join(feedback_lines)
-        return ScoreWithFeedback(score=float(score), feedback=fb)
-
-    return metric_fn
 
 
 def _sha256_file(path: Path) -> str:
@@ -610,34 +323,13 @@ def _run_gepa_optimize_impl(
     mod = _import_program_module(Path(program_path))
     student = _build_student(mod)
 
-    inferred = _io_spec_from_program(mod) or _infer_io_from_student(student)
-    inferred_inputs, inferred_outputs = inferred
-
-    in_keys = list(input_keys or inferred_inputs)
-    out_keys = list(output_keys or inferred_outputs)
-    if not in_keys:
-        raise ValueError(
-            "No input keys detected; pass input_keys or implement io_spec()"
-        )
-    if not out_keys:
-        raise ValueError(
-            "No output keys detected; pass output_keys or implement io_spec()"
-        )
-
-    weights = dict(output_weights or {})
-    prog_weights = _output_weights_from_program(mod)
-    if prog_weights is not None:
-        weights = dict(prog_weights)
-    for k in list(weights.keys()):
-        if k not in out_keys:
-            raise ValueError(f"Unknown output key in weights: {k}")
-    for k, v in list(weights.items()):
-        try:
-            weights[k] = float(v)
-        except Exception as e:
-            raise ValueError(f"Invalid weight for {k}: {v!r}") from e
-        if weights[k] < 0:
-            raise ValueError("output weights must be >= 0")
+    in_keys, out_keys, weights = _resolve_program_io(
+        mod,
+        student,
+        input_keys=input_keys,
+        output_keys=output_keys,
+        output_weights=output_weights,
+    )
 
     train_records = _load_records(Path(train_path), nrows=nrows)
     trainset = _make_examples(train_records, input_keys=in_keys, output_keys=out_keys)
