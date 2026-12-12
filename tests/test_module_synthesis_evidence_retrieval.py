@@ -750,3 +750,69 @@ def test_retrieve_module_synthesis_evidence_hard_byte_budget_utf8_and_top_k(
     assert [e["code"] for e in b3.receipt_scan_errors] == [
         "receipt_scan_budget_exceeded"
     ]
+
+
+def test_load_bounded_receipt_concurrent_growth_never_exceeds_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from dspx.services import module_governance as mg
+
+    # 1. Exact-at-cap (500B) valid JSON succeeds and charges exactly 500B.
+    exact_path = tmp_path / "exact.py.meta.json"
+    exact_payload = b'{"ok":true,' + b" " * (500 - 19) + b'"k":"v"}'
+    assert len(exact_payload) == 500
+    exact_path.write_bytes(exact_payload)
+    loaded, err, charged = mg.load_bounded_receipt_for_evidence(
+        exact_path, max_receipt_bytes=1024, remaining_total_bytes=500
+    )
+    assert err is None
+    assert loaded == {"ok": True, "k": "v"}
+    assert charged == 500
+
+    # 2. File starts at 2B, then grows between pre-fstat and read to 1000B whose
+    #    first 500B is a valid JSON prefix: must reject and charge strictly <= 500B.
+    grow_path = tmp_path / "grow.py.meta.json"
+    grow_path.write_bytes(b"{}")
+    real_fstat = os.fstat
+    calls = 0
+
+    def growing_fstat(fd: int):
+        nonlocal calls
+        st = real_fstat(fd)
+        calls += 1
+        if calls == 1:
+            grow_path.write_bytes(exact_payload + b" " * 500)
+        return st
+
+    monkeypatch.setattr(mg._os, "fstat", growing_fstat)
+    loaded2, err2, charged2 = mg.load_bounded_receipt_for_evidence(
+        grow_path, max_receipt_bytes=1024, remaining_total_bytes=500
+    )
+    assert loaded2 is None
+    assert err2 is not None
+    assert err2["code"] == "receipt_scan_budget_exceeded"
+    assert charged2 <= 500
+
+    # 3. Same concurrent growth when per-file cap is tighter than remaining budget.
+    grow_file = tmp_path / "grow_file.py.meta.json"
+    grow_file.write_bytes(b"{}")
+    calls2 = 0
+
+    def growing_fstat_file(fd: int):
+        nonlocal calls2
+        st = real_fstat(fd)
+        calls2 += 1
+        if calls2 == 1:
+            grow_file.write_bytes(exact_payload + b" " * 500)
+        return st
+
+    monkeypatch.setattr(mg._os, "fstat", growing_fstat_file)
+    loaded3, err3, charged3 = mg.load_bounded_receipt_for_evidence(
+        grow_file, max_receipt_bytes=500, remaining_total_bytes=1024
+    )
+    assert loaded3 is None
+    assert err3 is not None
+    assert err3["code"] == "receipt_too_large"
+    assert charged3 <= 500

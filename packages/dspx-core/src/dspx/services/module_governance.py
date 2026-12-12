@@ -137,7 +137,7 @@ def load_bounded_receipt_for_evidence(
         msg = "receipt scan total byte budget exhausted"
         return _fail(budget_code, msg, "scan_budget", remaining_bytes=rem)
     try:
-        with meta_path.open("rb") as fh:
+        with meta_path.open("rb", buffering=0) as fh:
             size = _os.fstat(fh.fileno()).st_size
             if size > lim:
                 msg = f"receipt size {size} exceeds bound {lim}"
@@ -148,15 +148,17 @@ def load_bounded_receipt_for_evidence(
                 kw = {"size_bytes": size, "remaining_bytes": rem}
                 return _fail(budget_code, msg, "scan_budget", **kw)
             cap = lim if rem is None or lim <= rem else rem
-            raw_bytes = fh.read(cap + 1)
-            n = len(raw_bytes)
-            if n > cap:
+            buf = bytearray()
+            while len(buf) < cap and (chunk := fh.read(cap - len(buf))):
+                buf.extend(chunk)
+            n, post = len(buf), _os.fstat(fh.fileno()).st_size
+            if post > cap:
                 is_file = cap == lim
                 code = "receipt_too_large" if is_file else budget_code
                 stage = "read" if is_file else "scan_budget"
-                msg = f"receipt bytes read {n} exceeds bound {cap}"
-                return _fail(code, msg, stage, n, size_bytes=n, max_bytes=cap)
-        raw = raw_bytes.decode("utf-8")
+                msg = f"receipt size {post} exceeds bound {cap}"
+                return _fail(code, msg, stage, n, size_bytes=post, max_bytes=cap)
+        raw = bytes(buf).decode("utf-8")
     except Exception as exc:
         et = exc.__class__.__name__
         return _fail("receipt_read_failed", str(exc), "read", n, error_type=et)

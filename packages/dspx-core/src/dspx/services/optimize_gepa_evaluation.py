@@ -4,8 +4,38 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+
+
+@contextmanager
+def suppress_leaked_tqdm_monitor() -> Iterator[None]:
+    """Prevent in-process GEPA runs from leaking a TMonitor thread or clearing outer bars."""
+    try:
+        from tqdm.std import tqdm as tqdm_cls
+    except Exception:
+        yield
+        return
+    prior_monitor = getattr(tqdm_cls, "monitor", None)
+    prior_interval = getattr(tqdm_cls, "monitor_interval", 10)
+    prior_instances = tuple(getattr(tqdm_cls, "_instances", ()))
+    if prior_monitor is None:
+        tqdm_cls.monitor_interval = 0
+    try:
+        yield
+    finally:
+        if prior_monitor is None:
+            tqdm_cls.monitor_interval = prior_interval
+            monitor = getattr(tqdm_cls, "monitor", None)
+            if monitor is not None:
+                monitor.exit()
+                tqdm_cls.monitor = None
+        elif prior_instances:
+            instances = getattr(tqdm_cls, "_instances", None)
+            if instances is not None:
+                for bar in prior_instances:
+                    instances.add(bar)
 
 
 def _load_records(path: Path, *, nrows: Optional[int] = None) -> List[Dict[str, Any]]:

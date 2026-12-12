@@ -28,6 +28,7 @@ from dspx.services.optimize_gepa_evaluation import (
     _default_gepa_metric,
     _load_records,
     _make_examples,
+    suppress_leaked_tqdm_monitor,
 )
 from dspx.services.optimize_gepa_manifest import (
     distribution_version as _distribution_version,
@@ -180,29 +181,30 @@ def _run_gepa_optimize_in_process(
     owned_lms: list[Any] = []
     previous_lm = getattr(dspy.settings, "lm", None)
     try:
-        return _run_gepa_optimize_impl(
-            program_path=program_path,
-            train_path=train_path,
-            out_dir=out_dir,
-            input_keys=input_keys,
-            output_keys=output_keys,
-            val_path=val_path,
-            student_provider=student_provider,
-            reflection_provider=reflection_provider,
-            auto=auto,
-            max_metric_calls=max_metric_calls,
-            max_full_evals=max_full_evals,
-            metric=metric,
-            output_weights=output_weights,
-            seed=seed,
-            nrows=nrows,
-            num_threads=num_threads,
-            proposal_config=effective_proposal,
-            search_config=effective_search,
-            reflective_dataset_enricher=reflective_dataset_enricher,
-            val_evaluation_policy=val_evaluation_policy,
-            _owned_lms=owned_lms,
-        )
+        with suppress_leaked_tqdm_monitor():
+            return _run_gepa_optimize_impl(
+                program_path=program_path,
+                train_path=train_path,
+                out_dir=out_dir,
+                input_keys=input_keys,
+                output_keys=output_keys,
+                val_path=val_path,
+                student_provider=student_provider,
+                reflection_provider=reflection_provider,
+                auto=auto,
+                max_metric_calls=max_metric_calls,
+                max_full_evals=max_full_evals,
+                metric=metric,
+                output_weights=output_weights,
+                seed=seed,
+                nrows=nrows,
+                num_threads=num_threads,
+                proposal_config=effective_proposal,
+                search_config=effective_search,
+                reflective_dataset_enricher=reflective_dataset_enricher,
+                val_evaluation_policy=val_evaluation_policy,
+                _owned_lms=owned_lms,
+            )
     finally:
         try:
             dspy.configure(lm=previous_lm)

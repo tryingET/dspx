@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -343,6 +345,7 @@ def test_gepa_optimize_direct_python_enricher_hook_in_process(
             for comp, rows in reflective_dataset.items()
         }
 
+    before_threads = [t.ident for t in threading.enumerate()]
     run_gepa_optimize(
         program_path=program,
         train_path=train,
@@ -357,6 +360,38 @@ def test_gepa_optimize_direct_python_enricher_hook_in_process(
         reflective_dataset_enricher=custom_enricher,
     )
     assert seen_components and all(seen_components)
+    assert [t.ident for t in threading.enumerate()] == before_threads
+
+    # Control: an unrelated pre-existing outer tqdm bar and monitor are preserved.
+    from tqdm import tqdm
+
+    prior_monitor = tqdm.monitor
+    outer = tqdm(total=2, file=io.StringIO(), desc="outer bar")
+    monitor = tqdm.monitor
+    try:
+        assert monitor is not None and monitor.is_alive()
+        run_gepa_optimize(
+            program_path=program,
+            train_path=train,
+            val_path=val,
+            out_dir=tmp_path / "out_direct_enricher_outer_tqdm",
+            auto=None,
+            max_metric_calls=6,
+            seed=0,
+            search_config=GEPASearchConfig(
+                reflection=GEPAReflectionConfig(skip_perfect_score=False)
+            ),
+            reflective_dataset_enricher=custom_enricher,
+        )
+        assert tqdm.monitor is monitor
+        assert monitor.is_alive()
+        assert outer in monitor.get_instances()
+    finally:
+        outer.close()
+        if prior_monitor is None and monitor is not None and tqdm.monitor is monitor:
+            monitor.exit()
+            tqdm.monitor = None
+    assert [t.ident for t in threading.enumerate()] == before_threads
 
 
 def test_gepa_checkpoint_custody_resume_agent_state_and_fail_closed_tamper_checks(

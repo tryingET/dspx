@@ -33,6 +33,7 @@ from dspx.services.optimize_gepa_anything_engines import (
     persist_optimize_anything_artifacts,
     sanitize_metadata,
 )
+from dspx.services.optimize_gepa_evaluation import suppress_leaked_tqdm_monitor
 from dspx.services.optimize_gepa_manifest import distribution_version
 from dspx.services.optimize_gepa_program import _import_program_module
 
@@ -269,17 +270,18 @@ def run_optimize_anything(
                 )
 
             try:
-                gepa_result = optimize_anything(
-                    seed_candidate,
-                    evaluator=evaluator,
-                    batch_evaluator=batch_evaluator,
-                    dataset=list(dataset) if dataset is not None else None,
-                    valset=list(valset) if valset is not None else None,
-                    objective=objective,
-                    background=background,
-                    test_set=list(test_set) if test_set is not None else None,
-                    config=oa_config,
-                )
+                with suppress_leaked_tqdm_monitor():
+                    gepa_result = optimize_anything(
+                        seed_candidate,
+                        evaluator=evaluator,
+                        batch_evaluator=batch_evaluator,
+                        dataset=list(dataset) if dataset is not None else None,
+                        valset=list(valset) if valset is not None else None,
+                        objective=objective,
+                        background=background,
+                        test_set=list(test_set) if test_set is not None else None,
+                        config=oa_config,
+                    )
             except _GEPAReflectionProviderAbort as abort:
                 raise abort.error from None
 
