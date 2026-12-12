@@ -31,5 +31,5 @@ dspx-forge = "dspx_forge.cli:main"
 module-name = "dspx_forge"
 
 [build-system]
-requires = ["uv-build>=0.2,<0.12"]
+requires = ["uv-build>=0.2,<0.14"]
 build-backend = "uv_build"
