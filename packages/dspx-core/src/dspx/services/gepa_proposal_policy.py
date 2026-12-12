@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from dspy import BaseLM
+
 ProposalSampling = Literal["single", "same-parent", "independent", "pxn"]
 ProposalSelection = Literal[
     "all-improvements", "best-improvement", "top-k-improvements"
@@ -194,13 +196,19 @@ class _GEPAReflectionProviderAbort(BaseException):
         self.error = error
 
 
-class TerminalGEPAReflectionLM:
+class TerminalGEPAReflectionLM(BaseLM):
     """Make typed reflection-provider failures escape GEPA's broad fallback."""
 
     def __init__(self, delegate: Any) -> None:
+        # DSPy 3.5 Predict requires a BaseLM. Keep the engine, configuration and
+        # history on the delegate rather than initializing a second LM here.
         self._delegate = delegate
 
-    def __getattr__(self, name: str) -> Any:
+    def __getattribute__(self, name: str) -> Any:
+        # BaseLM defines its own public methods (including copy and dump_state),
+        # so __getattr__ alone would bypass the typed delegate's lifecycle policy.
+        if name.startswith("_"):
+            return super().__getattribute__(name)
         return getattr(self._delegate, name)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:

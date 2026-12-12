@@ -8,11 +8,14 @@ import hashlib
 import json
 
 from types import SimpleNamespace
-from typing import cast
+from typing import Never, cast
 
+import dspy
 import pytest
 from dspy.lm15 import TransportError as LMTransportError
+from dspy.teleprompt.gepa.gepa_utils import DspyAdapter
 
+from dspx.dspy_typed_lm import DSPyTypedLMAdapter
 from dspx.services.gepa_proposal_policy import (
     GEPAProposalConfig,
     TerminalGEPAReflectionLM,
@@ -21,6 +24,7 @@ from dspx.services.gepa_proposal_policy import (
     validate_gepa_budget,
     validate_num_threads,
 )
+from dspx.stub_provider import StubProvider
 
 
 @pytest.mark.parametrize(
@@ -147,26 +151,59 @@ def test_num_threads_requires_exact_bounded_integer() -> None:
     validate_num_threads(32)
 
 
+def _default_proposal(lm: DSPyTypedLMAdapter) -> dict[str, str]:
+    adapter = DspyAdapter(
+        student_module=dspy.Predict("question -> answer"),
+        metric_fn=lambda *_: 0.0,
+        feedback_map={},
+        reflection_lm=TerminalGEPAReflectionLM(lm),
+    )
+    return adapter.propose_new_texts(
+        candidate={"predict": "Answer the question."},
+        reflective_dataset={"predict": [{"feedback": "Include units."}]},
+        components_to_update=["predict"],
+    )
+
+
+def test_default_proposal_uses_guarded_reflection_lm() -> None:
+    provider = StubProvider(
+        explicit_response_text='{"new_instruction":"Answer with units."}'
+    )
+    proposal = _default_proposal(DSPyTypedLMAdapter(provider, cache=False))
+
+    assert provider.attempt_total == 1
+    assert proposal == {"predict": "Answer with units."}
+
+
+def test_reflection_guard_preserves_typed_lm_lifecycle() -> None:
+    lm = DSPyTypedLMAdapter(StubProvider(), cache=False)
+    guarded = TerminalGEPAReflectionLM(lm)
+
+    assert guarded.dump_state() == lm.dump_state()
+    assert guarded.copy(cache=True).provider is not lm.provider
+    assert guarded.history is lm.history
+
+
 def test_terminal_reflection_guard_escapes_upstream_exception_fallback() -> None:
     continued_after_provider_failure = False
 
-    class FailingLM:
-        def __call__(self, prompt: str) -> list[str]:
-            del prompt
+    class FailingLM(DSPyTypedLMAdapter):
+        def __call__(self, *args: object, **kwargs: object) -> Never:
+            del args, kwargs
             raise LMTransportError(
                 "indeterminate",
                 code="effect_indeterminate",
                 provider="StubProvider",
             )
 
-    guarded = TerminalGEPAReflectionLM(FailingLM())
+    failing_lm = FailingLM(StubProvider(), cache=False)
 
     class SwallowingCompiler:
         def compile(self, **kwargs: object) -> object:
             nonlocal continued_after_provider_failure
             del kwargs
             try:
-                guarded("reflection")
+                _default_proposal(failing_lm)
             except Exception:
                 continued_after_provider_failure = True
                 return object()
