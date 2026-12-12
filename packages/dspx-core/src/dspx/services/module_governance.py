@@ -132,7 +132,7 @@ def load_bounded_receipt_for_evidence(
     def _fail(code: str, msg: str, stage: str, n: int = 0, **kw: Any):
         return None, {**base, "code": code, "message": msg, "stage": stage, **kw}, n
 
-    rem, lim, n = remaining_total_bytes, max_receipt_bytes, 0
+    rem, lim, buf = remaining_total_bytes, max_receipt_bytes, bytearray()
     if rem is not None and rem <= 0:
         msg = "receipt scan total byte budget exhausted"
         return _fail(budget_code, msg, "scan_budget", remaining_bytes=rem)
@@ -148,29 +148,28 @@ def load_bounded_receipt_for_evidence(
                 kw = {"size_bytes": size, "remaining_bytes": rem}
                 return _fail(budget_code, msg, "scan_budget", **kw)
             cap = lim if rem is None or lim <= rem else rem
-            buf = bytearray()
             while len(buf) < cap and (chunk := fh.read(cap - len(buf))):
                 buf.extend(chunk)
-            n, post = len(buf), _os.fstat(fh.fileno()).st_size
+            post = _os.fstat(fh.fileno()).st_size
             if post > cap:
                 is_file = cap == lim
                 code = "receipt_too_large" if is_file else budget_code
                 stage = "read" if is_file else "scan_budget"
                 msg = f"receipt size {post} exceeds bound {cap}"
-                return _fail(code, msg, stage, n, size_bytes=post, max_bytes=cap)
+                return _fail(code, msg, stage, len(buf), size_bytes=post, max_bytes=cap)
         raw = bytes(buf).decode("utf-8")
     except Exception as exc:
         et = exc.__class__.__name__
-        return _fail("receipt_read_failed", str(exc), "read", n, error_type=et)
+        return _fail("receipt_read_failed", str(exc), "read", len(buf), error_type=et)
     try:
         loaded = _json.loads(raw)
     except Exception as exc:
         et = exc.__class__.__name__
-        return _fail("receipt_invalid_json", str(exc), "parse", n, error_type=et)
+        return _fail("receipt_invalid_json", str(exc), "parse", len(buf), error_type=et)
     if not isinstance(loaded, dict):
         msg = "receipt payload is not a JSON object"
-        return _fail("receipt_json_not_object", msg, "parse", n)
-    return loaded, None, n
+        return _fail("receipt_json_not_object", msg, "parse", len(buf))
+    return loaded, None, len(buf)
 
 
 def build_unavailable_synthesis_diagnostics(

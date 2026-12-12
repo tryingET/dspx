@@ -816,3 +816,140 @@ def test_load_bounded_receipt_concurrent_growth_never_exceeds_cap(
     assert err3 is not None
     assert err3["code"] == "receipt_too_large"
     assert charged3 <= 500
+
+
+def test_load_bounded_receipt_charges_partial_bytes_on_mid_read_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import os
+
+    from dspx.services import module_governance as mg
+
+    f1 = tmp_path / "a_first.py.meta.json"
+    f2 = tmp_path / "b_second.py.meta.json"
+    f1.write_bytes(b"{" + b" " * 398 + b"}")
+    f2.write_bytes(b"{" + b" " * 298 + b"}")
+    os.utime(f1, (1_700_000_200, 1_700_000_200))
+    os.utime(f2, (1_700_000_100, 1_700_000_100))
+
+    real_open = Path.open
+    opened: list[Path] = []
+
+    class _MidReadFailingHandle:
+        def __init__(self, inner) -> None:
+            self._inner = inner
+            self._reads = 0
+
+        def fileno(self) -> int:
+            return self._inner.fileno()
+
+        def read(self, size: int = -1) -> bytes:
+            self._reads += 1
+            if self._reads == 1:
+                return self._inner.read(min(size, 300))
+            raise OSError("simulated mid-read I/O failure")
+
+    @contextlib.contextmanager
+    def failing_open(self: Path, mode: str = "r", *args, **kwargs):
+        opened.append(self)
+        with real_open(self, mode, *args, **kwargs) as inner:
+            if self == f1 and "b" in mode:
+                yield _MidReadFailingHandle(inner)
+            else:
+                yield inner
+
+    monkeypatch.setattr(Path, "open", failing_open)
+
+    loaded, err, charged = mg.load_bounded_receipt_for_evidence(
+        f1, max_receipt_bytes=1024, remaining_total_bytes=500
+    )
+    assert loaded is None
+    assert err is not None
+    assert err["code"] == "receipt_read_failed"
+    assert err["error_type"] == "OSError"
+    assert charged == 300
+
+    opened.clear()
+    spec = ModuleSpec(
+        name="Summarizer",
+        description="Summarizes text",
+        inputs=["text"],
+        outputs=["summary"],
+        options={"template_version": "simple-v1"},
+    )
+    bundle = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=tmp_path,
+        oracle_index_path=tmp_path / "missing.db",
+        max_receipt_bytes=1024,
+        max_total_bytes=500,
+    )
+    assert bundle.receipts_scanned == 1
+    assert [e["code"] for e in bundle.receipt_scan_errors] == [
+        "receipt_read_failed",
+        "receipt_scan_budget_exceeded",
+    ]
+    assert bundle.receipt_scan_errors[1]["remaining_bytes"] == 200
+    assert bundle.receipt_scan_errors[1]["size_bytes"] == 300
+    assert opened == [f1, f2]
+
+
+def test_load_bounded_receipt_charges_read_bytes_on_post_read_fstat_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from dspx.services import module_governance as mg
+
+    f1 = tmp_path / "a_first.py.meta.json"
+    f2 = tmp_path / "b_second.py.meta.json"
+    f1.write_bytes(b"{" + b" " * 498 + b"}")
+    f2.write_bytes(b"{" + b" " * 98 + b"}")
+    os.utime(f1, (1_700_000_200, 1_700_000_200))
+    os.utime(f2, (1_700_000_100, 1_700_000_100))
+
+    real_fstat = os.fstat
+    calls = 0
+
+    def post_read_failing_fstat(fd: int):
+        nonlocal calls
+        calls += 1
+        if calls % 2 == 0:
+            raise OSError("simulated stale file handle")
+        return real_fstat(fd)
+
+    monkeypatch.setattr(mg._os, "fstat", post_read_failing_fstat)
+
+    loaded, err, charged = mg.load_bounded_receipt_for_evidence(
+        f1, max_receipt_bytes=1024, remaining_total_bytes=500
+    )
+    assert loaded is None
+    assert err is not None
+    assert err["code"] == "receipt_read_failed"
+    assert err["error_type"] == "OSError"
+    assert charged == 500
+
+    calls = 0
+    spec = ModuleSpec(
+        name="Summarizer",
+        description="Summarizes text",
+        inputs=["text"],
+        outputs=["summary"],
+        options={"template_version": "simple-v1"},
+    )
+    bundle = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=tmp_path,
+        oracle_index_path=tmp_path / "missing.db",
+        max_receipt_bytes=1024,
+        max_total_bytes=500,
+    )
+    assert bundle.receipts_scanned == 1
+    assert [e["code"] for e in bundle.receipt_scan_errors] == [
+        "receipt_read_failed",
+        "receipt_scan_budget_exceeded",
+    ]
+    assert calls == 2
