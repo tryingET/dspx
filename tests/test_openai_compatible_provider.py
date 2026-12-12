@@ -399,7 +399,7 @@ def test_endpoint_is_revalidated_immediately_before_dispatch() -> None:
 
 def test_adapter_failure_is_constant_redacted_and_cause_free() -> None:
     provider, requests = _provider((200, {"secret": "credential-value"}))
-    lm = DSPyTypedLMAdapter(provider)
+    lm = DSPyTypedLMAdapter(provider, cache=False)
 
     with pytest.raises(dspy.LMTransportError) as exc_info:
         lm(request=_typed_request())
@@ -508,7 +508,7 @@ def test_adapter_postprocessing_indeterminate_reclassifies_and_latches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider, requests = _provider((200, _payload()))
-    lm = DSPyTypedLMAdapter(provider)
+    lm = DSPyTypedLMAdapter(provider, cache=False)
 
     def fail_response(*args: object, **kwargs: object) -> object:
         del args, kwargs
@@ -546,7 +546,16 @@ def _validated_runtime_evidence(lm: DSPyTypedLMAdapter) -> dict[str, Any]:
     return evidence["effect_evidence"]
 
 
-def test_concurrent_transport_indeterminate_blocks_second_adapter_dispatch() -> None:
+def test_concurrent_transport_indeterminate_blocks_second_adapter_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def forbid_cache(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise AssertionError(
+            "transport concurrency test must not touch host dspy.cache"
+        )
+
+    monkeypatch.setattr(dspy.cache, "get", forbid_cache)
     entered = Event()
     release = Event()
     second_started = Event()
@@ -565,7 +574,7 @@ def test_concurrent_transport_indeterminate_blocks_second_adapter_dispatch() -> 
         model="local-model",
         _transport=httpx.MockTransport(handler),
     )
-    lm = DSPyTypedLMAdapter(provider)
+    lm = DSPyTypedLMAdapter(provider, cache=False)
 
     def invoke(first: bool) -> None:
         if not first:
@@ -580,14 +589,17 @@ def test_concurrent_transport_indeterminate_blocks_second_adapter_dispatch() -> 
 
     first = Thread(target=invoke, args=(True,))
     second = Thread(target=invoke, args=(False,))
-    first.start()
-    assert entered.wait(5)
-    second.start()
-    assert second_started.wait(5)
-    assert not second_finished.wait(0.05)
-    release.set()
-    first.join(5)
-    second.join(5)
+    try:
+        first.start()
+        assert entered.wait(5)
+        second.start()
+        assert second_started.wait(5)
+        assert not second_finished.wait(0.05)
+    finally:
+        release.set()
+        for worker in (first, second):
+            if worker.ident is not None:
+                worker.join(5)
 
     evidence = _validated_runtime_evidence(lm)
     assert not first.is_alive() and not second.is_alive()
@@ -617,7 +629,7 @@ def test_adapter_postprocessing_lock_blocks_concurrent_direct_provider_call(
         model="local-model",
         _transport=httpx.MockTransport(handler),
     )
-    lm = DSPyTypedLMAdapter(provider)
+    lm = DSPyTypedLMAdapter(provider, cache=False)
 
     def fail_response(*args: object, **kwargs: object) -> object:
         del args, kwargs
@@ -644,14 +656,17 @@ def test_adapter_postprocessing_lock_blocks_concurrent_direct_provider_call(
 
     first = Thread(target=adapter_call)
     second = Thread(target=direct_call)
-    first.start()
-    assert postprocessing.wait(5)
-    second.start()
-    assert direct_started.wait(5)
-    assert not direct_finished.wait(0.05)
-    release.set()
-    first.join(5)
-    second.join(5)
+    try:
+        first.start()
+        assert postprocessing.wait(5)
+        second.start()
+        assert direct_started.wait(5)
+        assert not direct_finished.wait(0.05)
+    finally:
+        release.set()
+        for worker in (first, second):
+            if worker.ident is not None:
+                worker.join(5)
 
     evidence = _validated_runtime_evidence(lm)
     assert not first.is_alive() and not second.is_alive()
