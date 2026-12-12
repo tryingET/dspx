@@ -1403,3 +1403,47 @@ def test_wave3_to_wave5_dspy35_runtime_modules_are_mapped(
     assert expected_command in _command_ids(plan)
     loaded = _load_module()
     assert expected_test in loaded.COMMAND_REGISTRY[expected_command].command
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/dspx-core/src/dspx/services/gepa_checkpoint_custody.py",
+        "packages/dspx-core/src/dspx/services/gepa_proposal_policy.py",
+        "packages/dspx-core/src/dspx/services/gepa_search_policy.py",
+        "packages/dspx-core/src/dspx/services/gepa_search_types.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_anything.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_anything_engines.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_child.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_child_codec.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_evaluation.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_manifest.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_materializer.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_program.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_state.py",
+        "packages/dspx-core/src/dspx/services/optimize_gepa_state_schema.py",
+    ],
+)
+def test_extracted_gepa_helper_modules_are_mapped(path: str) -> None:
+    plan = _plan(path)
+    assert plan["risk"] == "expanded"
+    assert plan["full_verification_required"] is False
+    assert "unmapped path" not in str(plan.get("wide_reason"))
+    assert plan["classifications"][0]["category"] == "python_service"
+    assert _command_ids(plan) == [
+        "ruff_touched",
+        "typecheck_core",
+        "pytest_refinement_candidate_comparison",
+        "pytest_optimize_gepa",
+    ]
+    loaded = _load_module()
+    gepa_cmd = loaded.COMMAND_REGISTRY["pytest_optimize_gepa"].command
+    for expected_test in (
+        "tests/test_optimize_gepa_014_transition.py",
+        "tests/test_optimize_gepa_advanced.py",
+        "tests/test_optimize_gepa_anything.py",
+        "tests/test_optimize_gepa_progress_ownership.py",
+        "tests/test_optimize_gepa_proposal_policy.py",
+        "tests/test_optimize_gepa_state.py",
+    ):
+        assert expected_test in gepa_cmd

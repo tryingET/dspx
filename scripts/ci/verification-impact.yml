@@ -641,6 +641,26 @@ rules:
       - pytest_refinement_candidate_comparison
       - pytest_optimize_gepa
 
+  - match: "packages/dspx-core/src/dspx/services/optimize_gepa_*.py"
+    category: python_service
+    impact_group: program_refinement_candidates
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_refinement_candidate_comparison
+      - pytest_optimize_gepa
+
+  - match: "packages/dspx-core/src/dspx/services/gepa_*.py"
+    category: python_service
+    impact_group: program_refinement_candidates
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_refinement_candidate_comparison
+      - pytest_optimize_gepa
+
   - match: "packages/dspx-core/src/dspx/services/program_refinement_candidate.py"
     category: python_service
     impact_group: program_refinement_candidates
