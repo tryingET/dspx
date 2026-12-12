@@ -13,7 +13,11 @@ import re
 PROGRAM_CAPABILITY_CONTRACT_SCHEMA = "program-capability-contract-v1"
 PROGRAM_CAPABILITY_REGISTRY_SCHEMA = "program-capability-registry-v1"
 PROGRAM_CAPABILITY_DECLARATION_SCHEMA = "program-capability-declaration-v1"
-PROGRAM_OF_THOUGHT_BOUNDARY = "DSPy 3.5 removed ProgramOfThought; declarations are preserved but cannot be materialized."
+
+RETIRED_PRIMITIVE_REASONS: dict[str, str] = {
+    "reactv2": "ReActV2 graduated into dspy.ReAct in DSPy 3.5 and is retired in DSPx; declare primitive='ReAct' instead.",
+    "programofthought": "ProgramOfThought was removed in DSPy 3.5 and is retired in DSPx; use Predict, ChainOfThought, ReAct, or RLM.",
+}
 
 _MATERIALIZABLE_PIPELINE_PRIMITIVES = {"Predict", "ChainOfThought"}
 _CONDITIONAL_PIPELINE_PRIMITIVES = {"Retriever", "ReAct"}
@@ -32,11 +36,6 @@ _PRIMITIVE_CANONICAL_NAMES = {
     "chainofthought": "ChainOfThought",
     "chain_of_thought": "ChainOfThought",
     "react": "ReAct",
-    "reactv2": "ReActV2",
-    "react_v2": "ReActV2",
-    "react-v2": "ReActV2",
-    "programofthought": "ProgramOfThought",
-    "program_of_thought": "ProgramOfThought",
     "retriever": "Retriever",
     "retrieve": "Retriever",
     "custom": "Custom",
@@ -46,8 +45,6 @@ _DECLARATION_KINDS = {
     "retriever",
     "tool",
     "react",
-    "react_v2",
-    "program_of_thought",
     "custom_import",
     "custom_module",
 }
@@ -74,6 +71,11 @@ _NON_AUTHORITY = {
     "canonical_mutation": False,
     "external_mutation": False,
 }
+
+
+def retired_primitive_reason(value: object) -> str | None:
+    key = str(value or "").strip().lower().replace("_", "").replace("-", "")
+    return RETIRED_PRIMITIVE_REASONS.get(key)
 
 
 def _canonical_primitive(value: object) -> str:
@@ -236,8 +238,6 @@ def is_pipeline_module_materializable(module: Mapping[str, Any]) -> bool:
     primitive = _canonical_primitive(module.get("primitive") or "Predict")
     if primitive in {"Predict", "ChainOfThought"}:
         return True
-    if primitive == "ReActV2":
-        return False
     if primitive == "ReAct":
         react = module.get("react")
         if not isinstance(react, Mapping):
@@ -255,9 +255,11 @@ def is_pipeline_module_materializable(module: Mapping[str, Any]) -> bool:
 
 
 def _primitive_contract(primitive: str) -> dict[str, Any]:
+    retired = retired_primitive_reason(primitive)
+    if retired:
+        raise ValueError(retired)
     primitive = _canonical_primitive(primitive)
     materializable = primitive in _MATERIALIZABLE_PIPELINE_PRIMITIVES
-    experimental_declared_only = primitive == "ReActV2"
     conditional = primitive in _CONDITIONAL_PIPELINE_PRIMITIVES
     return {
         "schema_version": PROGRAM_CAPABILITY_CONTRACT_SCHEMA,
@@ -266,14 +268,11 @@ def _primitive_contract(primitive: str) -> dict[str, Any]:
         "primitive": primitive,
         "status": "materializable"
         if materializable
-        else "experimental_declared_only_not_materializable"
-        if experimental_declared_only
         else "conditionally_materializable_with_adapter"
         if conditional
         else "declared_only_not_materializable",
         "materializable": materializable,
         "conditional_materializable": conditional,
-        "experimental": experimental_declared_only,
         "allowed_topology_kinds": ["single_module", *_ALLOWED_TOPOLOGY_KINDS]
         if materializable
         else list(_ALLOWED_TOPOLOGY_KINDS)
@@ -288,11 +287,6 @@ def _primitive_contract(primitive: str) -> dict[str, Any]:
             "local_corpus_snapshot_adapter_allowed": primitive == "Retriever",
             "live_external_retriever_binding_allowed": False,
             "react_loop_allowed": primitive == "ReAct",
-            "react_v2_declared_only": primitive == "ReActV2",
-            "react_v2_materialization_requires_explicit_opt_in": False,
-            "react_v2_requires_public_dspy_react_v2": False,
-            "react_v2_tool_binding_allowed": False,
-            "program_of_thought_allowed": False,
             "provider_call_allowed_by_contract": False,
             "fail_closed_without_explicit_adapter": True,
         },
@@ -313,19 +307,24 @@ def builtin_capability_contracts() -> list[dict[str, Any]]:
             "ChainOfThought",
             "Retriever",
             "ReAct",
-            "ProgramOfThought",
-            "ReActV2",
             "Custom",
         ]
     ]
 
 
 def capability_contract_for_primitive(primitive: object) -> dict[str, Any]:
+    retired = retired_primitive_reason(primitive)
+    if retired:
+        raise ValueError(retired)
     return _primitive_contract(_canonical_primitive(primitive))
 
 
 def module_capability_ref(module: Mapping[str, Any]) -> dict[str, Any]:
-    primitive = _canonical_primitive(module.get("primitive") or "Predict")
+    raw_primitive = module.get("primitive") or "Predict"
+    retired = retired_primitive_reason(raw_primitive)
+    if retired:
+        raise ValueError(retired)
+    primitive = _canonical_primitive(raw_primitive)
     materializable = primitive in _MATERIALIZABLE_PIPELINE_PRIMITIVES
     runtime_binding = "generated_dspy_primitive" if materializable else "none"
     status = "materializable" if materializable else "declared_only_not_materializable"
@@ -337,10 +336,6 @@ def module_capability_ref(module: Mapping[str, Any]) -> dict[str, Any]:
         materializable = True
         status = "materializable_with_empty_tools"
         runtime_binding = "generated_bounded_react_no_tools"
-    if primitive == "ReActV2":
-        materializable = False
-        status = "experimental_declared_only_not_materializable"
-        runtime_binding = "none"
     return {
         "schema_version": PROGRAM_CAPABILITY_CONTRACT_SCHEMA,
         "capability_id": _capability_id_for_primitive(primitive),
@@ -379,6 +374,9 @@ def normalize_capability_declaration(value: object) -> dict[str, Any]:
         "non_authority": dict(_NON_AUTHORITY),
     }
     if raw.get("primitive") is not None:
+        retired = retired_primitive_reason(raw.get("primitive"))
+        if retired:
+            raise ValueError(f"capability declaration {declaration_id!r}: {retired}")
         normalized["primitive"] = _canonical_primitive(raw.get("primitive"))
     if raw.get("module") is not None:
         normalized["module"] = _validate_dotted_name(
@@ -588,14 +586,10 @@ def build_program_capability_registry(intent: Any) -> dict[str, Any]:
                 "Retriever": "explicit bounded materializable topology module with retriever.mode=inline_corpus or local_corpus_snapshot only; local snapshots are normalized into generated inline adapters during materialization",
                 "ReAct": "explicit bounded materializable topology module with tools=[] and bounded max_iters only",
             },
-            "experimental_primitives": {
-                "ReActV2": "descriptor-only and unavailable for materialization during the typed Core cutover"
-            },
             "unsupported_primitives_are_declared_only": True,
             "custom_imports_are_declarations_only": True,
             "external_tools_retrievers_are_not_bound_or_executed": True,
             "react_materialization_requires_empty_tools": True,
-            "program_of_thought_allowed": False,
         },
         "builtin_capabilities": builtin_capability_contracts(),
         "declared_capabilities": declarations,
@@ -607,7 +601,7 @@ def build_program_capability_registry(intent: Any) -> dict[str, Any]:
         "notes": [
             "This registry is descriptor-only evidence for generated program capability boundaries.",
             "It does not import custom modules, bind live external tools/retrievers, call providers during materialization, rank candidates, promote programs, or mutate external authority.",
-            "Current materialization supports generated Predict/ChainOfThought/ReAct primitives, explicit bounded inline Retriever adapters, and materialization-time local_corpus_snapshot Retriever adapters in bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise topologies only; ReActV2 remains descriptor-only during the typed Core cutover.",
-            "ReAct is generated only with an empty tools list; ReActV2 is not materialized; ProgramOfThought is declaration-only because DSPy 3.5 removed it.",
+            "Current materialization supports generated Predict/ChainOfThought/ReAct primitives, explicit bounded inline Retriever adapters, and materialization-time local_corpus_snapshot Retriever adapters in bounded pipeline/router/retrieve_then_answer/extract_transform_validate/generate_critique_revise topologies only.",
+            "Generated ReAct modules stay tools=[] until hash-bound tool adapters are explicitly enabled; retired ReActV2 and ProgramOfThought primitives are rejected fail-closed.",
         ],
     }

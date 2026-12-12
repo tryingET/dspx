@@ -70,27 +70,6 @@ def _trace_contract_for_primitive(primitive: str) -> dict[str, Any]:
             "termination_reason": "submit_or_forced_submit",
             "tool_policy": "tools_empty_or_bounded_pure_local",
         }
-    if primitive == "ReActV2":
-        return {
-            "kind": "react_v2_structured_trajectory",
-            "records_history": True,
-            "records_reasoning": True,
-            "records_tool_call_intents": True,
-            "records_tool_call_results": True,
-            "termination_reason": "submit_or_max_iters",
-            "tool_policy": "tools_empty_until_program_tool_contracts_exists",
-            "experimental": True,
-        }
-    if primitive == "ProgramOfThought":
-        return {
-            "kind": "sandboxed_code_reasoning",
-            "records_generated_code": True,
-            "records_interpreter_result": True,
-            "records_tool_call_intents": False,
-            "records_tool_call_results": False,
-            "termination_reason": "submit_or_error_or_max_iters",
-            "sandbox_policy": "empty_python_interpreter_sandbox",
-        }
     return {
         "kind": "prediction",
         "records_history": False,
@@ -123,7 +102,7 @@ def _outcome_contract(surface: Mapping[str, Any]) -> dict[str, Any]:
     primitive = str(surface.get("primitive") or "Predict")
     signature = dict(surface.get("signature") or {})
     trace_contract = _trace_contract_for_primitive(primitive)
-    if primitive in {"ReAct", "ReActV2"}:
+    if primitive == "ReAct":
         trace_contract = {**trace_contract, "tool_refs": _react_tool_contract(surface)}
     return {
         "module_id": str(surface.get("module_id") or ""),
@@ -181,12 +160,12 @@ def build_program_runtime_outcomes(
             "live_external_retriever_allowed": False,
             "network_allowed": False,
             "filesystem_access_allowed": False,
-            "react_v2_tools_require_program_tool_contracts": True,
+            "react_tools_require_program_tool_contracts": True,
         },
         "non_authority": dict(_NON_AUTHORITY),
         "notes": [
             "This sidecar normalizes the expected runtime outcome/trajectory shape for generated modules.",
-            "It is inspired by DSPy ReActV2-style structured history/tool-call/final-submit outcomes, but it does not enable tools or live external retrievers by itself.",
+            "It models graduated DSPy 3.5 ReAct structured history/tool-call/final-submit outcomes, but it does not enable tools or live external retrievers by itself.",
             "Actual behavior evidence remains in behavior_results.json, dataset split behavior results, behavior_episode.json, and later explicit runtime traces when such traces exist.",
         ],
     }

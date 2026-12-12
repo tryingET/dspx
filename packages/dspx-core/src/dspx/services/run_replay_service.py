@@ -263,7 +263,7 @@ def _runtime_trace_tool_intents_match_contracts(
                 return False
             primitive = str(raw_surface.get("primitive") or "")
             react = raw_surface.get("react")
-            if primitive in {"ReAct", "ReActV2"}:
+            if primitive == "ReAct":
                 if not isinstance(react, Mapping):
                     return False
                 surface_refs_by_module[module_id] = sorted(
@@ -335,10 +335,10 @@ def _runtime_trace_tool_intents_match_contracts(
     return True
 
 
-def _react_v2_readiness_matches_surfaces_and_contracts(
+def _react_readiness_matches_surfaces_and_contracts(
     tool_payload: Mapping[str, Any], module_surfaces_payload: Mapping[str, Any]
 ) -> bool:
-    readiness = tool_payload.get("react_v2_tool_readiness")
+    readiness = tool_payload.get("react_tool_readiness")
     if not isinstance(readiness, Mapping):
         return False
     preflight = readiness.get("pure_tool_adapter_preflight")
@@ -357,13 +357,13 @@ def _react_v2_readiness_matches_surfaces_and_contracts(
         contracts_by_id[tool_id] = raw_contract
 
     surface_refs: list[str] = []
-    react_v2_module_count = 0
+    react_module_count = 0
     for raw_surface in _as_list(module_surfaces_payload.get("module_surfaces")):
         if not isinstance(raw_surface, Mapping):
             return False
-        if str(raw_surface.get("primitive") or "") != "ReActV2":
+        if str(raw_surface.get("primitive") or "") != "ReAct":
             continue
-        react_v2_module_count += 1
+        react_module_count += 1
         react = raw_surface.get("react")
         if not isinstance(react, Mapping):
             return False
@@ -377,9 +377,9 @@ def _react_v2_readiness_matches_surfaces_and_contracts(
     missing_contracts = sorted(set(surface_refs) - set(contract_ids))
     if sorted(_as_list(readiness.get("declared_tool_ids"))) != sorted(contract_ids):
         return False
-    if readiness.get("react_v2_module_count") != react_v2_module_count:
+    if readiness.get("react_module_count") != react_module_count:
         return False
-    if sorted(_as_list(readiness.get("react_v2_module_tool_refs"))) != sorted(
+    if sorted(_as_list(readiness.get("react_module_tool_refs"))) != sorted(
         surface_refs
     ):
         return False
@@ -387,7 +387,7 @@ def _react_v2_readiness_matches_surfaces_and_contracts(
         return False
     if sorted(_as_list(preflight.get("referenced_tool_ids"))) != referenced_tool_ids:
         return False
-    if readiness.get("ready_for_react_v2_tool_binding") is not False:
+    if readiness.get("ready_for_react_tool_binding") is not False:
         return False
     if referenced_tool_ids:
         if preflight.get("ready_for_tool_adapter_materialization") is not True:
@@ -526,7 +526,7 @@ def _program_runtime_outcomes_semantic_valid(payload: Any) -> bool:
     ]:
         if policy.get(key) is not False:
             return False
-    if policy.get("react_v2_tools_require_program_tool_contracts") is not True:
+    if policy.get("react_tools_require_program_tool_contracts") is not True:
         return False
     for raw_outcome in outcomes:
         if not isinstance(raw_outcome, Mapping):
@@ -566,7 +566,7 @@ def _program_runtime_outcomes_semantic_valid(payload: Any) -> bool:
         if not isinstance(outcome.get("trace_contract"), Mapping):
             return False
         trace_contract = dict(outcome["trace_contract"])
-        if outcome.get("primitive") in {"ReAct", "ReActV2"}:
+        if outcome.get("primitive") == "ReAct":
             tool_refs = trace_contract.get("tool_refs")
             if not isinstance(tool_refs, Mapping):
                 return False
@@ -1570,7 +1570,7 @@ def _check_program_evidence_artifacts(
                 else None
             )
             readiness = (
-                tool_payload.get("react_v2_tool_readiness")
+                tool_payload.get("react_tool_readiness")
                 if isinstance(tool_payload, dict)
                 else None
             )
@@ -1631,7 +1631,7 @@ def _check_program_evidence_artifacts(
                     is True
                 )
                 and isinstance(readiness, Mapping)
-                and readiness.get("ready_for_react_v2_tool_binding") is False
+                and readiness.get("ready_for_react_tool_binding") is False
                 and isinstance(readiness.get("effect"), Mapping)
                 and readiness["effect"].get("tool_called") is False
                 and readiness["effect"].get("dspy_tool_bound") is False
@@ -2023,12 +2023,12 @@ def _check_program_evidence_artifacts(
                 check=trace_contract_check,
             )
 
-    readiness_surface_check = "program_react_v2_tool_readiness_matches_surfaces"
+    readiness_surface_check = "program_react_tool_readiness_matches_surfaces"
     if tool_payload is not None or surfaces_payload is not None:
         checks[readiness_surface_check] = (
             tool_payload is not None
             and surfaces_payload is not None
-            and _react_v2_readiness_matches_surfaces_and_contracts(
+            and _react_readiness_matches_surfaces_and_contracts(
                 tool_payload, surfaces_payload
             )
         )
@@ -2036,7 +2036,7 @@ def _check_program_evidence_artifacts(
             _add_error(
                 report,
                 code=_ISSUE_PROGRAM_EVIDENCE_DECLARATION_MISMATCH,
-                message="program ReActV2 tool readiness does not match module surfaces/contracts",
+                message="program ReAct tool readiness does not match module surfaces/contracts",
                 check=readiness_surface_check,
             )
 

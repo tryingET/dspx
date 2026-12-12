@@ -108,9 +108,7 @@ def test_program_service_materializes_candidate_assembly(
         ),
         "capability_boundary_keys": [
             "custom_modules",
-            "program_of_thought",
             "react",
-            "react_v2",
             "retrievers",
             "tools",
         ],

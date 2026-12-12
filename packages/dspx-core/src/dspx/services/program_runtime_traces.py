@@ -162,27 +162,6 @@ def _trajectory_slots(
             "tool_refs": _surface_react_tool_refs(surface or {}),
             "tool_calls_executed": False,
         }
-    if primitive == "ReActV2":
-        return {
-            "react_v2_steps": _jsonable(call.get("react_v2_steps") or []),
-            "react_v2_history": _jsonable(call.get("history") or []),
-            "final_submit": _jsonable(call.get("final_submit") or {}),
-            "tool_call_intents": _surface_tool_call_intents(surface or {}),
-            "tool_call_results": [],
-            "tool_refs": _surface_react_tool_refs(surface or {}),
-            "tool_calls_executed": False,
-            "experimental": True,
-        }
-    if primitive == "ProgramOfThought":
-        return {
-            "program_of_thought_steps": _jsonable(
-                call.get("program_of_thought_steps") or []
-            ),
-            "generated_code_blocks": _jsonable(call.get("generated_code_blocks") or []),
-            "interpreter_results": _jsonable(call.get("interpreter_results") or []),
-            "tool_calls_executed": False,
-            "sandbox_policy": "empty_python_interpreter_sandbox",
-        }
     return {
         "prediction_steps": _jsonable(call.get("prediction_steps") or []),
         "tool_call_intents": [],

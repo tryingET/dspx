@@ -47,17 +47,11 @@ _EXTRACT_CUES = {"extract", "parse", "summarize", "summarise"}
 _VALIDATE_CUES = {"check", "validate", "verify"}
 _UNSUPPORTED_PRIMITIVE_CUES = {
     "react": "ReAct",
-    "reactv2": "ReActV2",
-    "react-v2": "ReActV2",
-    "react_v2": "ReActV2",
     "tool": "tool_using_module",
     "tools": "tool_using_module",
     "retrieve": "Retriever",
     "retrieval": "Retriever",
     "retriever": "Retriever",
-    "programofthought": "ProgramOfThought",
-    "program-of-thought": "ProgramOfThought",
-    "program_of_thought": "ProgramOfThought",
 }
 
 
@@ -500,7 +494,7 @@ def _feature_support_level(
             if "ReAct" in declared_module_primitives
             else "descriptor_only"
         )
-    if feature in {"tools", "react_v2", "program_of_thought", "custom_modules"}:
+    if feature in {"tools", "custom_modules"}:
         return "descriptor_only"
     status = str(boundary.get("status") or "")
     if status == "not_requested":

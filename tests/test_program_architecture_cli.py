@@ -82,7 +82,7 @@ def test_architecture_planner_cli_writes_contract_drafts(tmp_path: Path) -> None
     intent_path = tmp_path / "intent.yaml"
     plan_path = tmp_path / "architecture_plan.json"
     contract_dir = tmp_path / "contracts"
-    _write_intent(intent_path, "Use ReActV2 tools later to answer the question.")
+    _write_intent(intent_path, "Use ReAct tools later to answer the question.")
 
     result = runner.invoke(
         app,
@@ -109,19 +109,19 @@ def test_architecture_planner_cli_writes_contract_drafts(tmp_path: Path) -> None
     index = json.loads((contract_dir / "contract_drafts_index.json").read_text())
     assert index["contract_draft_count"] >= 1
     assert (
-        contract_dir / "contract_intents" / "preview_reactv2_declared_only.json"
+        contract_dir / "contract_intents" / "preview_react_declared_only.json"
     ).exists()
     assert not (contract_dir / "manifest.json").exists()
     assert not (contract_dir / "program.py").exists()
 
 
-def test_architecture_planner_cli_records_react_v2_contract_rejection(
+def test_architecture_planner_cli_verifies_bounded_react_contract(
     tmp_path: Path,
 ) -> None:
     payload = build_program_architecture_candidates(
         ProgramIntent(
-            name="ReactV2CliVerifyProgram",
-            objective="Use ReActV2 to answer with tools later.",
+            name="ReactCliVerifyProgram",
+            objective="Use ReAct to answer with tools later.",
             inputs=["question"],
             outputs=["answer"],
         )
@@ -130,7 +130,7 @@ def test_architecture_planner_cli_records_react_v2_contract_rejection(
     record = next(
         item
         for item in index["contract_drafts"]
-        if item["candidate_id"] == "preview_reactv2_declared_only"
+        if item["candidate_id"] == "preview_react_declared_only"
     )
     out = tmp_path / "contract_verification.json"
 
@@ -149,9 +149,9 @@ def test_architecture_planner_cli_records_react_v2_contract_rejection(
 
     assert result.exit_code == 0, result.output
     verification = json.loads(out.read_text(encoding="utf-8"))
-    assert verification["status"] == "failed"
-    assert verification["materialization_allowed_by_contract_verification"] is False
-    assert any("unavailable" in item for item in verification["violations"])
+    assert verification["status"] == "verified_contract_intent"
+    assert verification["materialization_allowed_by_contract_verification"] is True
+    assert verification["live_tool_binding_allowed"] is False
     assert verification["effect"]["candidate_program_materialized"] is False
     assert not (tmp_path / "manifest.json").exists()
 

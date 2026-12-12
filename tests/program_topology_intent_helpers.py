@@ -1,6 +1,6 @@
-# summary: "Reusable explicit pipeline and ReActV2 program intents for topology materialization tests."
+# summary: "Reusable explicit pipeline program intents for topology materialization tests."
 # read_when:
-#   - "Testing declared program topology, pipeline rendering, or experimental ReActV2 opt-in."
+#   - "Testing declared program topology or pipeline rendering."
 
 from __future__ import annotations
 
@@ -57,35 +57,4 @@ def _explicit_topology_intent() -> ProgramIntent:
                 "outputs": {"response": "We will help review the billing invoice."},
             }
         ],
-    )
-
-
-def _react_v2_intent(*, opt_in: bool = False) -> ProgramIntent:
-    return ProgramIntent(
-        name="ReActV2PipelineProgram",
-        objective="Use explicitly enabled experimental ReActV2 reasoning to answer.",
-        inputs=["question"],
-        outputs=["answer"],
-        options={"enable_react_v2_materialization": opt_in},
-        topology={
-            "kind": "pipeline",
-            "execution_status": "declared_not_materialized",
-            "modules": [
-                {
-                    "id": "reason_answer",
-                    "primitive": "react_v2",
-                    "signature": {
-                        "name": "ReasonAnswer",
-                        "inputs": ["question"],
-                        "outputs": ["answer"],
-                    },
-                    "tools": [],
-                    "max_iters": 2,
-                }
-            ],
-            "edges": [
-                {"from": "input", "to": "reason_answer"},
-                {"from": "reason_answer", "to": "output"},
-            ],
-        },
     )

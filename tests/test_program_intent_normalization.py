@@ -104,8 +104,10 @@ def test_prompt_normalization_surfaces_unsupported_primitive_risk() -> None:
         "boundary": "Tool declarations may be recorded, but dspy.Tool/live tool execution is not bound by program-gen.",
     }
     assert preview["capability_boundaries"]["react"]["requested"] is True
-    assert preview["capability_boundaries"]["react_v2"]["requested"] is False
-    assert preview["capability_boundaries"]["react_v2"]["tools_enabled"] is False
+    assert preview["capability_boundaries"]["react"]["tool_need_detected"] is True
+    assert preview["capability_boundaries"]["react"]["tools_enabled"] is False
+    assert "react_v2" not in preview["capability_boundaries"]
+    assert "program_of_thought" not in preview["capability_boundaries"]
     assert preview["capability_boundaries"]["retrievers"]["need_detected"] is True
     assert any(
         risk["kind"] == "unsupported_primitive" for risk in payload["generation_risks"]
@@ -142,7 +144,7 @@ def test_generation_assumptions_preview_uses_capability_declarations() -> None:
                 {
                     "id": "agent",
                     "kind": "dspy_primitive",
-                    "primitive": "ReActV2",
+                    "primitive": "ReAct",
                 },
             ]
         },
@@ -156,39 +158,41 @@ def test_generation_assumptions_preview_uses_capability_declarations() -> None:
     by_kind = {
         candidate["kind"]: candidate for candidate in preview["topology_candidates"]
     }
-    assert {"retrieve_then_answer", "ReActV2"}.issubset(by_kind)
+    assert {"retrieve_then_answer", "ReAct"}.issubset(by_kind)
     assert "single_module" not in by_kind
     assert by_kind["retrieve_then_answer"]["materializable_now"] is False
-    assert by_kind["ReActV2"]["materializable_now"] is False
+    assert by_kind["ReAct"]["materializable_now"] is False
     assert preview["capability_boundaries"]["retrievers"]["need_detected"] is True
-    assert preview["capability_boundaries"]["react_v2"]["requested"] is True
+    assert preview["capability_boundaries"]["react"]["requested"] is True
 
 
-def test_generation_assumptions_preview_recognizes_spaced_react_v2() -> None:
+def test_generation_assumptions_preview_surfaces_graduated_react_from_react_prompt() -> (
+    None
+):
     payload = normalize_program_intent_from_prompt(
-        "Use ReAct V2 tools to answer the question.",
+        "Use ReAct tools to answer the question.",
         inputs=["question"],
         outputs=["answer"],
     )
 
-    assert any(hint["primitive"] == "ReActV2" for hint in payload["primitive_hints"])
-    assert not any(hint["primitive"] == "ReAct" for hint in payload["primitive_hints"])
+    assert any(hint["primitive"] == "ReAct" for hint in payload["primitive_hints"])
     preview = payload["generation_assumptions_preview"]
     by_kind = {
         candidate["kind"]: candidate for candidate in preview["topology_candidates"]
     }
-    assert "ReActV2" in by_kind
-    assert "ReAct" not in by_kind
-    assert by_kind["ReActV2"]["materializable_now"] is False
-    assert preview["capability_boundaries"]["react"]["requested"] is False
-    assert preview["capability_boundaries"]["react_v2"]["requested"] is True
-    assert preview["capability_boundaries"]["react_v2"]["tool_need_detected"] is True
+    assert "ReAct" in by_kind
+    assert "ReActV2" not in by_kind
+    assert by_kind["ReAct"]["materializable_now"] is False
+    assert preview["capability_boundaries"]["react"]["requested"] is True
+    assert preview["capability_boundaries"]["react"]["tool_need_detected"] is True
 
 
-def test_generation_assumptions_preview_keeps_react_v2_declared_only() -> None:
+def test_generation_assumptions_preview_marks_declared_react_pipeline_materializable() -> (
+    None
+):
     intent = ProgramIntent(
-        name="DeclaredReactV2Program",
-        objective="Declare a ReActV2 agent.",
+        name="DeclaredReactProgram",
+        objective="Declare a ReAct agent.",
         inputs=["question"],
         outputs=["answer"],
         topology={
@@ -197,7 +201,7 @@ def test_generation_assumptions_preview_keeps_react_v2_declared_only() -> None:
             "modules": [
                 {
                     "id": "agent",
-                    "primitive": "ReActV2",
+                    "primitive": "ReAct",
                     "signature": {
                         "name": "Agent",
                         "inputs": ["question"],
@@ -224,14 +228,14 @@ def test_generation_assumptions_preview_keeps_react_v2_declared_only() -> None:
             "topology_candidates"
         ]
     }
-    assert by_kind["pipeline"]["materializable_now"] is False
-    assert by_kind["ReActV2"]["materializable_now"] is False
+    assert by_kind["pipeline"]["materializable_now"] is True
+    assert by_kind["ReAct"]["materializable_now"] is True
 
 
-def test_generation_assumptions_preview_surfaces_pot_custom_boundaries() -> None:
+def test_generation_assumptions_preview_surfaces_custom_module_boundaries() -> None:
     intent = ProgramIntent(
-        name="CustomProgramOfThoughtProgram",
-        objective="Use ProgramOfThought with a custom imported calculator module to compute an answer.",
+        name="CustomModuleProgram",
+        objective="Use a custom imported calculator module to answer.",
         inputs=["question"],
         outputs=["answer"],
         capabilities={
@@ -250,16 +254,13 @@ def test_generation_assumptions_preview_surfaces_pot_custom_boundaries() -> None
     )
 
     preview = payload["generation_assumptions_preview"]
-    assert {candidate["kind"] for candidate in preview["topology_candidates"]} >= {
-        "ProgramOfThought",
-        "custom",
+    assert "custom" in {
+        candidate["kind"] for candidate in preview["topology_candidates"]
     }
-    assert preview["capability_boundaries"]["program_of_thought"] == {
-        "requested": True,
-        "sandbox": "not_instantiated",
-        "status": "declared_only_not_materializable",
-        "boundary": "DSPy 3.5 removed ProgramOfThought; declarations are preserved but cannot be materialized.",
+    assert "ProgramOfThought" not in {
+        candidate["kind"] for candidate in preview["topology_candidates"]
     }
+    assert "program_of_thought" not in preview["capability_boundaries"]
     assert (
         preview["capability_boundaries"]["custom_modules"]["imports_enabled"] is False
     )
@@ -267,26 +268,9 @@ def test_generation_assumptions_preview_surfaces_pot_custom_boundaries() -> None
         item["feature"] == "custom_modules" and item["status"] == "blocked_policy_only"
         for item in preview["unsupported_or_preserved_declared_only_features"]
     )
-
-    # Even an explicit pipeline declaration cannot turn this preview into execution.
-    candidate = next(
-        c for c in preview["topology_candidates"] if c["kind"] == "ProgramOfThought"
-    )
-    declared = ProgramIntent.model_validate(
-        {
-            **intent.model_dump(),
-            **candidate["required_explicit_contract"]["intent_patch"],
-        }
-    )
-    normalized = build_program_intent_normalization(declared, source={"kind": "test"})
-    for bucket, name in [
-        ("topology_candidates", "ProgramOfThought"),
-        ("topology_candidates", "pipeline"),
-        ("features", "program_of_thought"),
-    ]:
-        classification = _support_by_name(normalized, bucket)[name]
-        assert classification["support_level"] == "descriptor_only"
-        assert classification["materialization_effects_allowed"] is False
+    classification = _support_by_name(payload, "features")["custom_modules"]
+    assert classification["support_level"] == "descriptor_only"
+    assert classification["materialization_effects_allowed"] is False
 
 
 def test_explicit_bounded_retriever_normalization_is_not_reported_unsupported() -> None:

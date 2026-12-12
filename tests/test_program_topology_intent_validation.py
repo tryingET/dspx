@@ -659,8 +659,8 @@ def test_pipeline_retriever_rejects_external_module_level_keys(extra_key: str) -
     [
         ({"primitive": "ReAct", "tools": ["external_search"]}, "empty tools list"),
         ({"primitive": "ReAct", "max_iters": 99}, "max_iters"),
-        ({"primitive": "ProgramOfThought", "max_iters": 99}, "max_iters"),
-        ({"primitive": "ProgramOfThought", "tools": []}, "unsupported keys"),
+        ({"primitive": "ProgramOfThought", "max_iters": 1}, "removed in DSPy 3.5"),
+        ({"primitive": "ReActV2", "tools": []}, "graduated into dspy.ReAct"),
     ],
 )
 def test_bounded_reasoning_primitives_reject_unsafe_shapes(

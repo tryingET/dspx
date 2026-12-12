@@ -69,8 +69,8 @@ def test_architecture_planner_adds_preview_only_capability_advisories() -> None:
     intent = ProgramIntent(
         name="AgenticRetrievalProgram",
         objective=(
-            "Use ReActV2 tools and retrieval over documents, with ProgramOfThought "
-            "python computation and a custom imported helper, to answer the question."
+            "Use ReAct tools and retrieval over documents, with a custom imported "
+            "helper, to answer the question."
         ),
         inputs=["question"],
         outputs=["answer"],
@@ -82,14 +82,14 @@ def test_architecture_planner_adds_preview_only_capability_advisories() -> None:
     by_id = {candidate["candidate_id"]: candidate for candidate in plan["candidates"]}
     assert {
         "preview_retrieve_then_answer_declared_only",
-        "preview_reactv2_declared_only",
-        "preview_programofthought_declared_only",
+        "preview_react_declared_only",
         "preview_custom_declared_only",
     }.issubset(by_id)
+    assert "preview_reactv2_declared_only" not in by_id
+    assert "preview_programofthought_declared_only" not in by_id
     for candidate_id in [
         "preview_retrieve_then_answer_declared_only",
-        "preview_reactv2_declared_only",
-        "preview_programofthought_declared_only",
+        "preview_react_declared_only",
         "preview_custom_declared_only",
     ]:
         candidate = by_id[candidate_id]
@@ -103,22 +103,21 @@ def test_architecture_planner_adds_preview_only_capability_advisories() -> None:
         ]
         is False
     )
-    react_v2_boundary = plan["generation_assumptions_preview"]["capability_boundaries"][
-        "react_v2"
+    react_boundary = plan["generation_assumptions_preview"]["capability_boundaries"][
+        "react"
     ]
-    assert react_v2_boundary["status"] == "unavailable_typed_core_cutover"
-    assert react_v2_boundary["tool_need_detected"] is True
-    assert react_v2_boundary["tools_enabled"] is False
-    assert react_v2_boundary["tool_binding_status"] == "disabled"
-    react_v2_contract = by_id["preview_reactv2_declared_only"]["topology_preview"][
+    assert react_boundary["status"] == "no_tool_boundary"
+    assert react_boundary["tool_need_detected"] is True
+    assert react_boundary["tools_enabled"] is False
+    react_contract = by_id["preview_react_declared_only"]["topology_preview"][
         "required_explicit_contract"
     ]
-    assert "options" not in react_v2_contract["intent_patch"]
-    module = react_v2_contract["intent_patch"]["topology"]["modules"][0]
-    assert module["primitive"] == "ReActV2"
+    assert "options" not in react_contract["intent_patch"]
+    module = react_contract["intent_patch"]["topology"]["modules"][0]
+    assert module["primitive"] == "ReAct"
     assert module["tools"] == []
     assert module["tool_refs"] == []
-    assert "unavailable" in react_v2_contract["production_readiness_missing"][0]
+    assert "tools=[]" in react_contract["production_readiness_missing"][0]
     assert plan["effect"]["candidate_materialized"] is False
 
 

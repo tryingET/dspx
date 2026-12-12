@@ -11,7 +11,6 @@ from typing import Any, Mapping
 
 from dspx.cache import sha256_text
 from dspx.services.program_artifact_names import PROTECTED_PROGRAM_ARTIFACT_NAMES
-from dspx.services.program_capabilities import PROGRAM_OF_THOUGHT_BOUNDARY
 from dspx.services.program_generation_preview import (
     build_generation_assumption_preview,
     preview_tokens,
@@ -69,13 +68,6 @@ def _explicit_materializable_topology(topology: Mapping[str, Any]) -> dict[str, 
             normalized["retriever"] = dict(module.get("retriever") or {})
         if normalized["primitive"] == "ReAct" and "react" in module:
             normalized["react"] = dict(module.get("react") or {})
-        if (
-            normalized["primitive"] == "ProgramOfThought"
-            and "program_of_thought" in module
-        ):
-            normalized["program_of_thought"] = dict(
-                module.get("program_of_thought") or {}
-            )
         modules.append(normalized)
     edges = [
         dict(edge) for edge in topology.get("edges", []) if isinstance(edge, Mapping)
@@ -194,8 +186,6 @@ def _preview_advisory_candidates(
         "extract_transform_validate",
         "generate_critique_revise",
         "ReAct",
-        "ReActV2",
-        "ProgramOfThought",
         "custom",
     }
     for raw_candidate in preview_candidates:
@@ -480,10 +470,10 @@ def _merge_intent_patch(
 
 def _react_tool_preflight_for_intent(intent: ProgramIntent) -> dict[str, Any]:
     contracts = build_program_tool_contracts(intent)
-    readiness = dict(contracts.get("react_v2_tool_readiness") or {})
+    readiness = dict(contracts.get("react_tool_readiness") or {})
     preflight = dict(readiness.get("pure_tool_adapter_preflight") or {})
     return {
-        "schema_version": "program-react-v2-pure-tool-preflight-v1",
+        "schema_version": "program-react-pure-tool-preflight-v1",
         "status": preflight.get("materialization_status")
         or "not_requested_or_no_tool_refs",
         "referenced_tool_ids": preflight.get("referenced_tool_ids", []),
@@ -586,7 +576,7 @@ def verify_architecture_contract_intent(path: Path) -> dict[str, Any]:
         and item.get("kind") == "tool"
         and str(item.get("effect_class") or "pure").strip().lower() == "pure"
     }
-    react_v2_tool_preflight = _react_tool_preflight_for_intent(intent)
+    react_tool_preflight = _react_tool_preflight_for_intent(intent)
     violations: list[str] = []
     safe_modules: list[dict[str, Any]] = []
     for raw_module in modules:
@@ -596,11 +586,7 @@ def verify_architecture_contract_intent(path: Path) -> dict[str, Any]:
         module = dict(raw_module)
         primitive = str(module.get("primitive") or "")
         module_id = str(module.get("id") or "")
-        if primitive == "ReActV2":
-            violations.append(
-                f"ReActV2 module {module_id!r} is unavailable during the typed Core cutover"
-            )
-        elif primitive == "ReAct":
+        if primitive == "ReAct":
             react = (
                 module.get("react") if isinstance(module.get("react"), Mapping) else {}
             )
@@ -634,19 +620,12 @@ def verify_architecture_contract_intent(path: Path) -> dict[str, Any]:
                     violations.append(
                         f"Retriever module {module_id!r} must use inline_corpus or local_corpus_snapshot mode"
                     )
-        elif primitive == "ProgramOfThought":
-            violations.append(PROGRAM_OF_THOUGHT_BOUNDARY)
-            continue
         else:
             violations.append(
                 f"contract draft module {module_id!r} primitive {primitive!r} is not a supported contract-draft primitive"
             )
         safe_modules.append({"module_id": module_id, "primitive": primitive})
-    if not violations and not any(
-        str(module.get("primitive") or "") == "ReActV2"
-        for module in modules
-        if isinstance(module, Mapping)
-    ):
+    if not violations:
         try:
             validate_materializable_pipeline_topology(intent)
         except Exception as exc:
@@ -662,7 +641,7 @@ def verify_architecture_contract_intent(path: Path) -> dict[str, Any]:
             "objective": intent.objective,
         },
         "safe_modules": safe_modules,
-        "react_v2_tool_preflight": react_v2_tool_preflight,
+        "react_tool_preflight": react_tool_preflight,
         "violations": violations,
         "materialization_gate": {
             "status": "verified_for_explicit_program_gen_materialization"

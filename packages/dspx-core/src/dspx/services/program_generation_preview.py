@@ -7,7 +7,6 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
-from dspx.services.program_capabilities import PROGRAM_OF_THOUGHT_BOUNDARY
 from dspx.services.program_intent import ProgramIntent
 
 _REASONING_CUES = {
@@ -45,15 +44,6 @@ _RETRIEVER_CUES = {
     "corpus",
 }
 _REACT_CUES = {"react", "agent", "agentic"}
-_REACT_V2_CUES = {"reactv2", "react-v2", "react_v2"}
-_PROGRAM_OF_THOUGHT_CUES = {
-    "programofthought",
-    "program-of-thought",
-    "program_of_thought",
-    "python",
-    "calculation",
-    "compute",
-}
 _CUSTOM_MODULE_CUES = {"custom", "import", "module", "package", "class"}
 _MATERIALIZABLE_TOPOLOGY_KINDS = {
     "pipeline",
@@ -70,12 +60,6 @@ def preview_tokens(text: str) -> set[str]:
         words.add("step-by-step")
     if "multi" in words and "step" in words:
         words.add("multi-step")
-    compact = text.casefold().replace(" ", "")
-    if "programofthought" in compact:
-        words.add("programofthought")
-    if "reactv2" in compact or ({"react", "v2"} <= words):
-        words.add("reactv2")
-        words.discard("react")
     return words
 
 
@@ -112,10 +96,6 @@ def _declared_capability_primitives(intent: ProgramIntent) -> set[str]:
             primitives.add("Retriever")
         elif kind == "react":
             primitives.add("ReAct")
-        elif kind == "react_v2":
-            primitives.add("ReActV2")
-        elif kind == "program_of_thought":
-            primitives.add("ProgramOfThought")
         elif kind in {"custom_import", "custom_module"}:
             primitives.add("Custom")
     return primitives
@@ -126,13 +106,9 @@ def _declared_primitives(intent: ProgramIntent) -> set[str]:
 
 
 def _declared_topology_materializable_now(
-    declared_kind: str, module_primitives: set[str]
+    declared_kind: str, _module_primitives: set[str]
 ) -> bool:
-    if declared_kind not in _MATERIALIZABLE_TOPOLOGY_KINDS:
-        return False
-    if module_primitives & {"ReActV2", "ProgramOfThought"}:
-        return False
-    return True
+    return declared_kind in _MATERIALIZABLE_TOPOLOGY_KINDS
 
 
 def _declared_bounded_retriever(intent: ProgramIntent) -> dict[str, Any]:
@@ -223,37 +199,6 @@ def _contract_skeleton(kind: str, intent: ProgramIntent) -> dict[str, Any]:
             "production_readiness_missing": [
                 "Review bounded retriever declaration before materialization; live external retrievers remain disabled.",
                 "Run receipt replay after materialization to verify retriever adapter and runtime traces.",
-            ],
-        }
-    if kind == "ReActV2":
-        return {
-            "intent_patch": {
-                "topology": {
-                    "kind": "pipeline",
-                    "execution_status": "declared_not_materialized",
-                    "modules": [
-                        {
-                            "id": "react_v2_reasoner",
-                            "primitive": "ReActV2",
-                            "signature": {
-                                "name": "ReactV2Reasoner",
-                                "inputs": list(intent.inputs or [first_input]),
-                                "outputs": list(intent.outputs or [first_output]),
-                            },
-                            "tools": [],
-                            "tool_refs": pure_tool_ids,
-                            "max_iters": 1,
-                        }
-                    ],
-                    "edges": [
-                        {"from": "input", "to": "react_v2_reasoner"},
-                        {"from": "react_v2_reasoner", "to": "output"},
-                    ],
-                },
-            },
-            "production_readiness_missing": [
-                "ReActV2 materialization is unavailable during the typed Core cutover.",
-                "Keep any ReActV2 topology and tool references descriptor-only.",
             ],
         }
     if kind == "router":
@@ -428,6 +373,7 @@ def _contract_skeleton(kind: str, intent: ProgramIntent) -> dict[str, Any]:
                                 "outputs": list(intent.outputs or [first_output]),
                             },
                             "tools": [],
+                            "tool_refs": pure_tool_ids,
                             "max_iters": 1,
                         }
                     ],
@@ -440,34 +386,6 @@ def _contract_skeleton(kind: str, intent: ProgramIntent) -> dict[str, Any]:
             "production_readiness_missing": [
                 "Keep tools=[] until generated tool adapters have authority/effect/redaction/timeout/sandbox/replay/receipt contracts.",
                 "Run generated-module policy and receipt replay after materialization.",
-            ],
-        }
-    if kind == "ProgramOfThought":
-        return {
-            "intent_patch": {
-                "topology": {
-                    "kind": "pipeline",
-                    "execution_status": "declared_not_materialized",
-                    "modules": [
-                        {
-                            "id": "program_of_thought_reasoner",
-                            "primitive": "ProgramOfThought",
-                            "signature": {
-                                "name": "ProgramOfThoughtReasoner",
-                                "inputs": list(intent.inputs or [first_input]),
-                                "outputs": list(intent.outputs or [first_output]),
-                            },
-                            "max_iters": 1,
-                        }
-                    ],
-                    "edges": [
-                        {"from": "input", "to": "program_of_thought_reasoner"},
-                        {"from": "program_of_thought_reasoner", "to": "output"},
-                    ],
-                }
-            },
-            "production_readiness_missing": [
-                PROGRAM_OF_THOUGHT_BOUNDARY,
             ],
         }
     return {}
@@ -585,9 +503,7 @@ def _topology_candidate_preview(
             renderer="prompt_inferred_pipeline_renderer",
             boundary="Deterministic local inference only; no provider-backed topology inference is used.",
         )
-    if (
-        token_set & _REACT_CUES and not token_set & _REACT_V2_CUES
-    ) or "ReAct" in declared_primitives:
+    if token_set & _REACT_CUES or "ReAct" in declared_primitives:
         add(
             "ReAct",
             source="objective_or_declared_primitive",
@@ -596,29 +512,6 @@ def _topology_candidate_preview(
             materializable_now="ReAct" in declared_module_primitives,
             renderer="bounded_react_no_tools_adapter",
             boundary="ReAct stays no-tool; dspy.Tool binding is not enabled.",
-        )
-    if token_set & _REACT_V2_CUES or "ReActV2" in declared_primitives:
-        add(
-            "ReActV2",
-            source="objective_or_declared_primitive",
-            confidence="medium",
-            reason="ReActV2 cues or declared ReActV2 primitives are preserved as descriptor-only intent.",
-            materializable_now=False,
-            renderer="declared_only_policy_surface",
-            boundary="ReActV2 materialization is unavailable during the typed Core cutover.",
-        )
-    if (
-        token_set & _PROGRAM_OF_THOUGHT_CUES
-        or "ProgramOfThought" in declared_primitives
-    ):
-        add(
-            "ProgramOfThought",
-            source="objective_or_declared_primitive",
-            confidence="medium",
-            reason="Program-of-thought/computation cues indicate a code-reasoning candidate.",
-            materializable_now=False,
-            renderer="declared_only_policy_surface",
-            boundary=PROGRAM_OF_THOUGHT_BOUNDARY,
         )
     if token_set & _CUSTOM_MODULE_CUES or "Custom" in declared_primitives:
         add(
@@ -648,25 +541,13 @@ def _feature_boundary_preview(
 ) -> dict[str, Any]:
     declared_primitives = _declared_primitives(intent)
     capability_kinds = _declared_capability_kinds(intent)
-    tools_needed = bool(
-        token_set & _TOOL_CUES or capability_kinds & {"tool", "react", "react_v2"}
-    )
+    tools_needed = bool(token_set & _TOOL_CUES or capability_kinds & {"tool", "react"})
     retriever_needed = bool(
         token_set & _RETRIEVER_CUES
         or "Retriever" in declared_primitives
         or "retriever" in capability_kinds
     )
-    react_requested = bool(
-        (token_set & _REACT_CUES and not token_set & _REACT_V2_CUES)
-        or "ReAct" in declared_primitives
-    )
-    react_v2_requested = bool(
-        token_set & _REACT_V2_CUES or "ReActV2" in declared_primitives
-    )
-    program_of_thought_requested = bool(
-        token_set & _PROGRAM_OF_THOUGHT_CUES
-        or "ProgramOfThought" in declared_primitives
-    )
+    react_requested = bool(token_set & _REACT_CUES or "ReAct" in declared_primitives)
     custom_requested = bool(
         token_set & _CUSTOM_MODULE_CUES
         or "Custom" in declared_primitives
@@ -690,28 +571,10 @@ def _feature_boundary_preview(
         },
         "react": {
             "requested": react_requested,
+            "tool_need_detected": bool(react_requested and tools_needed),
             "tools_enabled": False,
             "status": "no_tool_boundary",
             "boundary": "ReAct materialization is explicit, bounded, and tools=[] only.",
-        },
-        "react_v2": {
-            "requested": react_v2_requested,
-            "tool_need_detected": bool(react_v2_requested and tools_needed),
-            "tools_enabled": False,
-            "tool_binding_status": "disabled",
-            "status": "unavailable_typed_core_cutover",
-            "boundary": "ReActV2 materialization is unavailable during the typed Core cutover.",
-            "why_tools_not_enabled": [
-                "DSPy 3.3 ReActV2 availability does not authorize DSPx runtime or tool execution.",
-                "ReActV2 and its tool references remain descriptor-only in this cutover.",
-            ],
-            "safe_next_action": "Retain the request as descriptor-only evidence; do not materialize or execute ReActV2.",
-        },
-        "program_of_thought": {
-            "requested": program_of_thought_requested,
-            "sandbox": "not_instantiated",
-            "status": "declared_only_not_materializable",
-            "boundary": PROGRAM_OF_THOUGHT_BOUNDARY,
         },
         "custom_modules": {
             "requested": custom_requested,

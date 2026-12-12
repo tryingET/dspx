@@ -1,4 +1,4 @@
-# summary: "Tests architecture contract drafts and verification for bounded retrievers, ReActV2, and tool references."
+# summary: "Tests architecture contract drafts and verification for bounded retrievers, ReAct, and tool references."
 # read_when:
 #   - "Changing architecture contract drafting, verification gates, or bounded capability policies."
 
@@ -63,28 +63,52 @@ def test_architecture_contract_verification_accepts_bounded_retrieve_then_answer
     ]
 
 
-def test_program_of_thought_draft_is_readable_but_fails_contract_verification(
+def test_retired_primitives_fail_contract_verification(
     tmp_path: Path,
 ) -> None:
-    plan = build_program_architecture_candidates(
-        ProgramIntent(
-            name="ComputationProgram",
-            objective="Use ProgramOfThought to compute the answer.",
-            inputs=["question"],
-            outputs=["answer"],
+    for primitive, expected in [
+        ("ProgramOfThought", "removed in DSPy 3.5"),
+        ("ReActV2", "graduated into dspy.ReAct"),
+    ]:
+        intent_path = tmp_path / f"retired_{primitive.lower()}.json"
+        intent_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "program-intent-v2",
+                    "name": f"Retired{primitive}Contract",
+                    "objective": f"Use {primitive} to compute the answer.",
+                    "inputs": ["question"],
+                    "outputs": ["answer"],
+                    "topology": {
+                        "kind": "pipeline",
+                        "execution_status": "declared_not_materialized",
+                        "modules": [
+                            {
+                                "id": "reasoner",
+                                "primitive": primitive,
+                                "signature": {
+                                    "name": "Reasoner",
+                                    "inputs": ["question"],
+                                    "outputs": ["answer"],
+                                },
+                            }
+                        ],
+                        "edges": [
+                            {"from": "input", "to": "reasoner"},
+                            {"from": "reasoner", "to": "output"},
+                        ],
+                    },
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
         )
-    )
-    drafts = write_architecture_contract_drafts(plan, tmp_path / "contracts")
-    path = next(
-        Path(row["intent_path"])
-        for row in drafts["contract_drafts"]
-        if row["candidate_id"] == "preview_programofthought_declared_only"
-    )
-    verification = verify_architecture_contract_intent(path)
-    assert verification["status"] == "failed"
-    assert verification["materialization_allowed_by_contract_verification"] is False
-    assert verification["safe_modules"] == []
-    assert any("removed ProgramOfThought" in msg for msg in verification["violations"])
+        verification = verify_architecture_contract_intent(intent_path)
+        assert verification["status"] == "failed"
+        assert verification["materialization_allowed_by_contract_verification"] is False
+        assert verification["safe_modules"] == []
+        assert any(expected in msg for msg in verification["violations"])
 
 
 def test_architecture_contract_drafts_write_materializable_retrieve_then_answer_from_bounded_retriever(
@@ -180,13 +204,13 @@ def test_architecture_contract_drafts_write_materializable_generate_critique_rev
     assert declared["status"] == "materializable"
 
 
-def test_architecture_contract_drafts_write_reviewable_react_v2_intent(
+def test_architecture_contract_drafts_write_reviewable_react_intent(
     tmp_path: Path,
 ) -> None:
     payload = build_program_architecture_candidates(
         ProgramIntent(
-            name="ReactV2DraftProgram",
-            objective="Use ReActV2 to answer with tools later.",
+            name="ReactDraftProgram",
+            objective="Use ReAct to answer with tools later.",
             inputs=["question"],
             outputs=["answer"],
         )
@@ -201,19 +225,17 @@ def test_architecture_contract_drafts_write_reviewable_react_v2_intent(
     record = next(
         item
         for item in index["contract_drafts"]
-        if item["candidate_id"] == "preview_reactv2_declared_only"
+        if item["candidate_id"] == "preview_react_declared_only"
     )
     assert record["status"] == "explicit_contract_draft_requires_operator_review"
     assert record["materializable_claimed"] is False
     draft = json.loads(Path(record["intent_path"]).read_text(encoding="utf-8"))
     loaded = ProgramIntent.model_validate(draft)
-    assert "enable_react_v2_materialization" not in loaded.options
-    assert "react_v2_materialization" not in loaded.options
     assert loaded.topology["kind"] == "pipeline"
-    assert loaded.topology["modules"][0]["primitive"] == "ReActV2"
+    assert loaded.topology["modules"][0]["primitive"] == "ReAct"
     assert loaded.topology["modules"][0]["react"]["tools"] == []
     assert loaded.topology["modules"][0]["react"]["declared_tool_refs"] == []
-    assert "unavailable" in record["preconditions"][0]
+    assert "tools=[]" in record["preconditions"][0]
     assert not (tmp_path / "contracts" / "manifest.json").exists()
 
 
@@ -239,13 +261,13 @@ def test_architecture_intent_portfolio_rejects_path_hostile_candidate_id(
     assert not (tmp_path / "escaped.json").exists()
 
 
-def test_architecture_contract_draft_links_react_v2_tool_refs_to_pure_tool_contracts(
+def test_architecture_contract_draft_links_react_tool_refs_to_pure_tool_contracts(
     tmp_path: Path,
 ) -> None:
     payload = build_program_architecture_candidates(
         ProgramIntent(
-            name="ReactV2ToolRefProgram",
-            objective="Use ReActV2 tools later to answer.",
+            name="ReactToolRefProgram",
+            objective="Use ReAct tools later to answer.",
             inputs=["question"],
             outputs=["answer"],
             capabilities={
@@ -272,7 +294,7 @@ def test_architecture_contract_draft_links_react_v2_tool_refs_to_pure_tool_contr
     record = next(
         item
         for item in index["contract_drafts"]
-        if item["candidate_id"] == "preview_reactv2_declared_only"
+        if item["candidate_id"] == "preview_react_declared_only"
     )
     draft = json.loads(Path(record["intent_path"]).read_text(encoding="utf-8"))
     loaded = ProgramIntent.model_validate(draft)
@@ -287,8 +309,8 @@ def test_architecture_contract_verification_rejects_tool_refs_without_pure_contr
 ) -> None:
     payload = build_program_architecture_candidates(
         ProgramIntent(
-            name="ReactV2MissingToolContractProgram",
-            objective="Use ReActV2 tools later to answer.",
+            name="ReactMissingToolContractProgram",
+            objective="Use ReAct tools later to answer.",
             inputs=["question"],
             outputs=["answer"],
             capabilities={
@@ -306,7 +328,7 @@ def test_architecture_contract_verification_rejects_tool_refs_without_pure_contr
     record = next(
         item
         for item in index["contract_drafts"]
-        if item["candidate_id"] == "preview_reactv2_declared_only"
+        if item["candidate_id"] == "preview_react_declared_only"
     )
     draft_path = Path(record["intent_path"])
     draft = json.loads(draft_path.read_text(encoding="utf-8"))
@@ -317,16 +339,19 @@ def test_architecture_contract_verification_rejects_tool_refs_without_pure_contr
 
     assert verification["status"] == "failed"
     assert verification["materialization_allowed_by_contract_verification"] is False
-    assert any("unavailable" in item for item in verification["violations"])
+    assert any(
+        "require matching pure tool declarations" in item
+        for item in verification["violations"]
+    )
 
 
-def test_architecture_contract_verification_keeps_react_v2_preflight_non_executable(
+def test_architecture_contract_verification_keeps_react_preflight_non_executable(
     tmp_path: Path,
 ) -> None:
     payload = build_program_architecture_candidates(
         ProgramIntent(
-            name="ReactV2ToolPreflightProgram",
-            objective="Use ReActV2 tools later to answer.",
+            name="ReactToolPreflightProgram",
+            objective="Use ReAct tools later to answer.",
             inputs=["question"],
             outputs=["answer"],
             capabilities={
@@ -346,15 +371,15 @@ def test_architecture_contract_verification_keeps_react_v2_preflight_non_executa
     record = next(
         item
         for item in index["contract_drafts"]
-        if item["candidate_id"] == "preview_reactv2_declared_only"
+        if item["candidate_id"] == "preview_react_declared_only"
     )
 
     verification = verify_architecture_contract_intent(Path(record["intent_path"]))
 
-    assert verification["status"] == "failed"
-    assert verification["materialization_allowed_by_contract_verification"] is False
-    assert any("unavailable" in item for item in verification["violations"])
-    preflight = verification["react_v2_tool_preflight"]
+    assert verification["status"] == "verified_contract_intent"
+    assert verification["materialization_allowed_by_contract_verification"] is True
+    preflight = verification["react_tool_preflight"]
+    assert preflight["schema_version"] == "program-react-pure-tool-preflight-v1"
     assert preflight["referenced_tool_ids"] == ["lookup_policy"]
     assert preflight["all_referenced_tools_have_pure_contracts"] is True
     assert preflight["all_referenced_tool_schemas_bounded"] is True
@@ -366,13 +391,13 @@ def test_architecture_contract_verification_keeps_react_v2_preflight_non_executa
     assert verification["materialization_gate"]["allows_live_tools"] is False
 
 
-def test_architecture_contract_verification_rejects_react_v2_draft(
+def test_architecture_contract_verification_accepts_bounded_react_draft(
     tmp_path: Path,
 ) -> None:
     payload = build_program_architecture_candidates(
         ProgramIntent(
-            name="ReactV2VerifyProgram",
-            objective="Use ReActV2 to answer with tools later.",
+            name="ReactVerifyProgram",
+            objective="Use ReAct to answer with tools later.",
             inputs=["question"],
             outputs=["answer"],
         )
@@ -381,7 +406,7 @@ def test_architecture_contract_verification_rejects_react_v2_draft(
     record = next(
         item
         for item in index["contract_drafts"]
-        if item["candidate_id"] == "preview_reactv2_declared_only"
+        if item["candidate_id"] == "preview_react_declared_only"
     )
 
     verification = verify_architecture_contract_intent(Path(record["intent_path"]))
@@ -389,35 +414,36 @@ def test_architecture_contract_verification_rejects_react_v2_draft(
     assert verification["schema_version"] == (
         "program-architecture-contract-verification-v1"
     )
-    assert verification["status"] == "failed"
-    assert verification["materialization_allowed_by_contract_verification"] is False
+    assert verification["status"] == "verified_contract_intent"
+    assert verification["materialization_allowed_by_contract_verification"] is True
     assert verification["live_tool_binding_allowed"] is False
     assert verification["custom_import_allowed"] is False
     assert verification["external_retriever_allowed"] is False
     assert verification["effect"]["candidate_program_materialized"] is False
-    assert any("unavailable" in item for item in verification["violations"])
+    assert verification["safe_modules"] == [
+        {"module_id": "react_reasoner", "primitive": "ReAct"}
+    ]
 
 
-def test_architecture_contract_verification_rejects_react_v2_tools(
+def test_architecture_contract_verification_rejects_react_non_empty_tools(
     tmp_path: Path,
 ) -> None:
-    intent_path = tmp_path / "unsafe_react_v2.json"
+    intent_path = tmp_path / "unsafe_react.json"
     intent_path.write_text(
         json.dumps(
             {
                 "schema_version": "program-intent-v2",
-                "name": "UnsafeReActV2Contract",
+                "name": "UnsafeReactContract",
                 "objective": "Use unsafe tools.",
                 "inputs": ["question"],
                 "outputs": ["answer"],
-                "options": {"enable_react_v2_materialization": True},
                 "topology": {
                     "kind": "pipeline",
                     "execution_status": "declared_not_materialized",
                     "modules": [
                         {
                             "id": "agent",
-                            "primitive": "ReActV2",
+                            "primitive": "ReAct",
                             "signature": {
                                 "name": "Agent",
                                 "inputs": ["question"],

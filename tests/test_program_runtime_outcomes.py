@@ -43,7 +43,7 @@ def _surface(
             "external_authority": False,
         },
     }
-    if primitive in {"ReAct", "ReActV2"}:
+    if primitive == "ReAct":
         surface["react"] = {
             "declared_tool_refs": [],
             "tool_binding_status": "declared_refs_only_not_bound",
@@ -94,7 +94,7 @@ def test_predict_runtime_outcome_contract_is_declared_not_trace() -> None:
         "live_external_retriever_allowed": False,
         "network_allowed": False,
         "filesystem_access_allowed": False,
-        "react_v2_tools_require_program_tool_contracts": True,
+        "react_tools_require_program_tool_contracts": True,
     }
 
 
@@ -131,37 +131,6 @@ def test_predict_runtime_outcome_contract_is_declared_not_trace() -> None:
                 },
             },
         ),
-        (
-            "ReActV2",
-            "react_v2_structured_trajectory",
-            {
-                "records_history": True,
-                "records_reasoning": True,
-                "records_tool_call_intents": True,
-                "records_tool_call_results": True,
-                "termination_reason": "submit_or_max_iters",
-                "tool_policy": "tools_empty_until_program_tool_contracts_exists",
-                "experimental": True,
-                "tool_refs": {
-                    "declared_tool_refs": [],
-                    "tool_binding_status": "declared_refs_only_not_bound",
-                    "tool_binding_allowed": False,
-                    "executable_tools": [],
-                },
-            },
-        ),
-        (
-            "ProgramOfThought",
-            "sandboxed_code_reasoning",
-            {
-                "records_generated_code": True,
-                "records_interpreter_result": True,
-                "records_tool_call_intents": False,
-                "records_tool_call_results": False,
-                "termination_reason": "submit_or_error_or_max_iters",
-                "sandbox_policy": "empty_python_interpreter_sandbox",
-            },
-        ),
     ],
 )
 def test_runtime_outcome_contracts_cover_bounded_primitives(
@@ -179,8 +148,8 @@ def test_runtime_outcome_contracts_cover_bounded_primitives(
     assert outcome["non_authority"]["external_mutation"] is False
 
 
-def test_react_v2_runtime_outcome_preserves_declared_tool_refs_not_bound() -> None:
-    surface = _surface(module_id="agent", primitive="ReActV2")
+def test_react_runtime_outcome_preserves_declared_tool_refs_not_bound() -> None:
+    surface = _surface(module_id="agent", primitive="ReAct")
     surface["react"] = {
         "declared_tool_refs": ["lookup_policy"],
         "tool_binding_status": "declared_refs_only_not_bound",

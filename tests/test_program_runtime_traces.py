@@ -113,12 +113,10 @@ def test_runtime_traces_reconstruct_single_module_behavior_call() -> None:
     assert validate_program_runtime_traces(payload) is True
 
 
-def test_runtime_traces_preserve_react_v2_declared_tool_refs_without_execution() -> (
-    None
-):
+def test_runtime_traces_preserve_react_declared_tool_refs_without_execution() -> None:
     module_surfaces = _module_surfaces()
     surface = dict(module_surfaces["module_surfaces"][0])
-    surface["primitive"] = "ReActV2"
+    surface["primitive"] = "ReAct"
     surface["react"] = {
         "declared_tool_refs": ["lookup_policy"],
         "tool_binding_status": "declared_refs_only_not_bound",
@@ -129,7 +127,7 @@ def test_runtime_traces_preserve_react_v2_declared_tool_refs_without_execution()
     payload = build_program_runtime_traces(
         SimpleNamespace(
             name="TraceProgram",
-            objective="Capture ReActV2 runtime traces.",
+            objective="Capture ReAct runtime traces.",
             outputs=["answer"],
         ),
         module_surfaces=module_surfaces,
@@ -209,17 +207,17 @@ def test_runtime_trace_semantic_validator_rejects_hash_and_tool_drift() -> None:
     bad_tool_policy["module_calls"][0]["trajectory_slots"]["tool_calls_executed"] = True
     assert validate_program_runtime_traces(bad_tool_policy) is False
 
-    react_v2_payload = build_program_runtime_traces(
+    react_payload = build_program_runtime_traces(
         SimpleNamespace(
             name="TraceProgram",
-            objective="Capture ReActV2 runtime traces.",
+            objective="Capture ReAct runtime traces.",
             outputs=["answer"],
         ),
         module_surfaces={
             "module_surfaces": [
                 {
                     **_module_surfaces()["module_surfaces"][0],
-                    "primitive": "ReActV2",
+                    "primitive": "ReAct",
                     "react": {
                         "declared_tool_refs": ["lookup_policy"],
                         "tool_binding_status": "declared_refs_only_not_bound",
@@ -241,13 +239,13 @@ def test_runtime_trace_semantic_validator_rejects_hash_and_tool_drift() -> None:
             "summary": {"total": 1, "status": "passed"},
         },
     )
-    bad_tool_intent = json.loads(json.dumps(react_v2_payload))
+    bad_tool_intent = json.loads(json.dumps(react_payload))
     bad_tool_intent["module_calls"][0]["trajectory_slots"]["tool_call_intents"][0][
         "tool_call_executed"
     ] = True
     assert validate_program_runtime_traces(bad_tool_intent) is False
 
-    bad_tool_result = json.loads(json.dumps(react_v2_payload))
+    bad_tool_result = json.loads(json.dumps(react_payload))
     bad_tool_result["module_calls"][0]["trajectory_slots"]["tool_call_results"] = [
         {"tool_id": "lookup_policy"}
     ]

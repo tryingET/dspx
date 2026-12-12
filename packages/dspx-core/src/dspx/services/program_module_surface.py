@@ -71,7 +71,6 @@ def _module_surface_contract(
     role: str | None = None,
     retriever: Mapping[str, Any] | None = None,
     react: Mapping[str, Any] | None = None,
-    program_of_thought: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     capability_module: dict[str, Any] = {"primitive": primitive, "id": module_id}
     if role:
@@ -80,8 +79,6 @@ def _module_surface_contract(
         capability_module["retriever"] = dict(retriever)
     if react is not None:
         capability_module["react"] = dict(react)
-    if program_of_thought is not None:
-        capability_module["program_of_thought"] = dict(program_of_thought)
     signature = {
         "name": signature_name,
         "inputs": list(inputs),
@@ -115,8 +112,6 @@ def _module_surface_contract(
         surface["react"] = dict(react)
     if retriever is not None:
         surface["retriever"] = dict(retriever)
-    if program_of_thought is not None:
-        surface["program_of_thought"] = dict(program_of_thought)
     return surface
 
 
@@ -152,12 +147,6 @@ def build_pipeline_module_surface_contracts(intent: Any) -> list[dict[str, Any]]
         retriever = dict(raw_retriever) if isinstance(raw_retriever, Mapping) else None
         raw_react = module.get("react")
         react = dict(raw_react) if isinstance(raw_react, Mapping) else None
-        raw_program_of_thought = module.get("program_of_thought")
-        program_of_thought = (
-            dict(raw_program_of_thought)
-            if isinstance(raw_program_of_thought, Mapping)
-            else None
-        )
         surfaces.append(
             _module_surface_contract(
                 module_id=str(module.get("id") or ""),
@@ -170,7 +159,6 @@ def build_pipeline_module_surface_contracts(intent: Any) -> list[dict[str, Any]]
                 role=str(module.get("role") or "") or None,
                 retriever=retriever,
                 react=react,
-                program_of_thought=program_of_thought,
             )
         )
     return surfaces

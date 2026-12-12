@@ -8,7 +8,6 @@ import re
 from typing import Any, Mapping
 
 from dspx.services.program_capabilities import (
-    PROGRAM_OF_THOUGHT_BOUNDARY,
     is_pipeline_module_materializable,
     materializable_pipeline_primitives,
     normalize_inline_retriever_config,
@@ -540,16 +539,6 @@ def _module_signature(module: Mapping[str, Any]) -> dict[str, Any]:
     return dict(signature) if isinstance(signature, Mapping) else {}
 
 
-def _declared_react_v2_modules(modules: list[dict[str, Any]]) -> list[str]:
-    """Keep ReActV2 descriptor-only during the typed Core cutover."""
-
-    return [
-        str(module.get("id") or "")
-        for module in modules
-        if str(module.get("primitive") or "") == "ReActV2"
-    ]
-
-
 def validate_materializable_pipeline_topology(intent: Any) -> dict[str, Any]:
     """Return the normalized pipeline topology or fail for unsupported execution."""
 
@@ -565,18 +554,14 @@ def validate_materializable_pipeline_topology(intent: Any) -> dict[str, Any]:
         raise ProgramTopologyMaterializationError(
             "pipeline topology materialization requires at least one module"
         )
-    react_v2_not_enabled = _declared_react_v2_modules(modules)
     unsupported = sorted(
         {
             str(module.get("primitive") or "")
             for module in modules
             if not is_pipeline_module_materializable(module)
         }
-        | ({"ReActV2"} if react_v2_not_enabled else set())
     )
     if unsupported:
-        if "ProgramOfThought" in unsupported:
-            raise ProgramTopologyMaterializationError(PROGRAM_OF_THOUGHT_BOUNDARY)
         allowed = ", ".join(
             sorted(
                 [
@@ -1553,8 +1538,6 @@ def render_pipeline_program_code(intent: Any) -> str:
             "                    'outputs': _jsonable(call_outputs),",
             "                    'status': 'executed',",
             "                    'react_steps': [],",
-            "                    'react_v2_steps': [],",
-            "                    'program_of_thought_steps': [],",
             "                    'tool_call_intents': [],",
             "                    'tool_call_results': [],",
             "                })",

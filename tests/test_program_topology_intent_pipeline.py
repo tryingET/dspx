@@ -18,7 +18,6 @@ from dspx.services.program_intent import ProgramIntent
 from dspx.services.program_service import materialize_program_from_intent
 from dspx.services.program_surfaces import render_program_code
 from dspx.services.program_topology import (
-    ProgramTopologyMaterializationError,
     render_pipeline_module_surface,
     render_pipeline_signature_surface,
 )
@@ -985,46 +984,34 @@ def test_named_bounded_topologies_materialize_as_declared_dags(
     assert check_run_receipt(root / "manifest.json.meta.json")["status"] == "ok"
 
 
-def test_program_of_thought_topology_is_declared_but_never_materialized(
-    tmp_path: Path,
-) -> None:
-    intent = ProgramIntent(
-        name="DeclaredProgramOfThoughtProgram",
-        objective="Use bounded ProgramOfThought reasoning.",
-        inputs=["question"],
-        outputs=["answer"],
-        topology={
-            "kind": "pipeline",
-            "execution_status": "declared_not_materialized",
-            "modules": [
-                {
-                    "id": "reason_answer",
-                    "primitive": "ProgramOfThought",
-                    "signature": {
-                        "name": "ReasonAnswer",
-                        "inputs": ["question"],
-                        "outputs": ["answer"],
-                    },
-                    "max_iters": 1,
-                }
-            ],
-            "edges": [
-                {"from": "input", "to": "reason_answer"},
-                {"from": "reason_answer", "to": "output"},
-            ],
-        },
-    )
-    with pytest.raises(
-        ProgramTopologyMaterializationError, match="removed ProgramOfThought"
-    ):
-        render_pipeline_module_surface(intent)
-
-    outdir = tmp_path / "program"
-    with pytest.raises(
-        ProgramTopologyMaterializationError, match="removed ProgramOfThought"
-    ):
-        materialize_program_from_intent(intent, outdir=outdir)
-    assert not outdir.exists()
+def test_program_of_thought_topology_is_rejected_at_intent_validation() -> None:
+    with pytest.raises(ValueError, match="removed in DSPy 3.5"):
+        ProgramIntent(
+            name="RetiredProgramOfThoughtProgram",
+            objective="Use retired ProgramOfThought reasoning.",
+            inputs=["question"],
+            outputs=["answer"],
+            topology={
+                "kind": "pipeline",
+                "execution_status": "declared_not_materialized",
+                "modules": [
+                    {
+                        "id": "reason_answer",
+                        "primitive": "ProgramOfThought",
+                        "signature": {
+                            "name": "ReasonAnswer",
+                            "inputs": ["question"],
+                            "outputs": ["answer"],
+                        },
+                        "max_iters": 1,
+                    }
+                ],
+                "edges": [
+                    {"from": "input", "to": "reason_answer"},
+                    {"from": "reason_answer", "to": "output"},
+                ],
+            },
+        )
 
 
 @pytest.mark.slow

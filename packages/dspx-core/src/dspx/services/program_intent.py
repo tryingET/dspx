@@ -23,6 +23,7 @@ from dspx import image_source_io
 from dspx.services.program_capabilities import (
     normalize_program_capabilities,
     normalize_retriever_config,
+    retired_primitive_reason,
 )
 from dspx.services.program_quality_evaluation import normalize_quality_criteria
 
@@ -42,11 +43,6 @@ _PRIMITIVE_CANONICAL_NAMES = {
     "chainofthought": "ChainOfThought",
     "chain_of_thought": "ChainOfThought",
     "react": "ReAct",
-    "reactv2": "ReActV2",
-    "react_v2": "ReActV2",
-    "react-v2": "ReActV2",
-    "programofthought": "ProgramOfThought",
-    "program_of_thought": "ProgramOfThought",
     "retriever": "Retriever",
     "retrieve": "Retriever",
     "custom": "Custom",
@@ -150,28 +146,6 @@ def _normalize_react_config(
     }
 
 
-def _normalize_program_of_thought_config(
-    module: Mapping[str, Any], *, module_id: str
-) -> dict[str, Any]:
-    return {
-        "max_iters": _bounded_int(
-            module.get("max_iters"),
-            label=f"topology ProgramOfThought module {module_id!r} max_iters",
-            default=1,
-            minimum=1,
-            maximum=3,
-        ),
-        "sandbox": {
-            "read_paths": [],
-            "write_paths": [],
-            "env_vars": [],
-            "network_access": [],
-            "tools": [],
-            "sync_files": False,
-        },
-    }
-
-
 def _normalize_topology_module(value: object) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError("topology modules must contain objects")
@@ -180,6 +154,9 @@ def _normalize_topology_module(value: object) -> dict[str, Any]:
     primitive = str(module.get("primitive") or "").strip()
     if not primitive:
         raise ValueError(f"topology module {module_id!r} primitive must not be blank")
+    retired = retired_primitive_reason(primitive)
+    if retired:
+        raise ValueError(f"topology module {module_id!r}: {retired}")
     primitive = _PRIMITIVE_CANONICAL_NAMES.get(primitive.lower(), primitive)
     common_keys = {"id", "primitive", "signature", "role"}
     if primitive == "Retriever":
@@ -188,19 +165,13 @@ def _normalize_topology_module(value: object) -> dict[str, Any]:
             raise ValueError(
                 f"topology Retriever module {module_id!r} has unsupported keys: {sorted(extra_keys)}"
             )
-    elif primitive in {"ReAct", "ReActV2"}:
+    elif primitive == "ReAct":
         extra_keys = (
             set(module) - common_keys - {"tools", "tool_refs", "max_iters", "react"}
         )
         if extra_keys:
             raise ValueError(
-                f"topology {primitive} module {module_id!r} has unsupported keys: {sorted(extra_keys)}"
-            )
-    elif primitive == "ProgramOfThought":
-        extra_keys = set(module) - common_keys - {"max_iters", "program_of_thought"}
-        if extra_keys:
-            raise ValueError(
-                f"topology ProgramOfThought module {module_id!r} has unsupported keys: {sorted(extra_keys)}"
+                f"topology ReAct module {module_id!r} has unsupported keys: {sorted(extra_keys)}"
             )
     elif "retriever" in module:
         raise ValueError(
@@ -220,7 +191,7 @@ def _normalize_topology_module(value: object) -> dict[str, Any]:
         normalized["retriever"] = normalize_retriever_config(
             module.get("retriever"), module_id=module_id
         )
-    if primitive in {"ReAct", "ReActV2"}:
+    if primitive == "ReAct":
         react_source = (
             dict(module.get("react") or {})
             if isinstance(module.get("react"), Mapping)
@@ -228,15 +199,6 @@ def _normalize_topology_module(value: object) -> dict[str, Any]:
         )
         normalized["react"] = _normalize_react_config(
             {**react_source, **module}, module_id=module_id
-        )
-        if primitive == "ReActV2":
-            normalized["react"]["version"] = "v2"
-            normalized["react"]["status"] = (
-                "experimental_declared_only_not_materializable"
-            )
-    if primitive == "ProgramOfThought":
-        normalized["program_of_thought"] = _normalize_program_of_thought_config(
-            module, module_id=module_id
         )
     return normalized
 

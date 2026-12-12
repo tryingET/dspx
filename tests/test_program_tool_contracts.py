@@ -115,10 +115,8 @@ def test_tool_contract_builder_emits_descriptor_only_contract_fields() -> None:
     assert payload["schema_version"] == "program-tool-contracts-v1"
     assert payload["status"] == "descriptor_only_no_tool_binding"
     assert payload["tool_contract_count"] == 1
-    assert payload["react_v2_tool_readiness"]["react_v2_requested"] is False
-    assert (
-        payload["react_v2_tool_readiness"]["ready_for_react_v2_tool_binding"] is False
-    )
+    assert payload["react_tool_readiness"]["react_requested"] is False
+    assert payload["react_tool_readiness"]["ready_for_react_tool_binding"] is False
     assert payload["runtime_policy"] == {
         "dspy_tool_materialization_allowed": False,
         "tool_execution_allowed": False,
@@ -804,7 +802,7 @@ def test_program_gen_writes_and_replay_checks_tool_contracts(
     assert "program_evidence_declaration_mismatch" in adapter_drift["error_codes"]
 
     contracts["tool_adapter_policy"]["dspy_tool_binding_allowed"] = False
-    contracts["react_v2_tool_readiness"]["ready_for_react_v2_tool_binding"] = True
+    contracts["react_tool_readiness"]["ready_for_react_tool_binding"] = True
     contracts_path.write_text(
         json.dumps(contracts, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -814,7 +812,7 @@ def test_program_gen_writes_and_replay_checks_tool_contracts(
     assert readiness_drift["checks"]["program_tool_contracts_semantic_valid"] is False
     assert "program_evidence_declaration_mismatch" in readiness_drift["error_codes"]
 
-    contracts["react_v2_tool_readiness"]["ready_for_react_v2_tool_binding"] = False
+    contracts["react_tool_readiness"]["ready_for_react_tool_binding"] = False
     contracts["status"] = "drifted"
     contracts_path.write_text(
         json.dumps(contracts, indent=2, sort_keys=True) + "\n",
@@ -946,23 +944,23 @@ def test_replay_cross_checks_runtime_trace_tool_intents_against_contracts(
         replay["checks"]["program_runtime_trace_tool_intents_match_contracts"] is True
     )
 
-    surfaces["module_surfaces"][0]["primitive"] = "ReActV2"
+    surfaces["module_surfaces"][0]["primitive"] = "ReAct"
     surfaces["module_surfaces"][0]["react"] = {
         "declared_tool_refs": ["lookup_policy"],
         "tool_binding_status": "declared_refs_only_not_bound",
         "tool_binding_allowed": False,
     }
     surfaces_path.write_text(json.dumps(surfaces, indent=2, sort_keys=True) + "\n")
-    contracts["react_v2_tool_readiness"].update(
+    contracts["react_tool_readiness"].update(
         {
-            "react_v2_requested": True,
-            "react_v2_module_count": 1,
-            "react_v2_module_tool_refs": ["lookup_policy"],
+            "react_requested": True,
+            "react_module_count": 1,
+            "react_module_tool_refs": ["lookup_policy"],
             "missing_tool_contracts": [],
             "status": "blocked_until_generated_tool_adapter_policy",
         }
     )
-    contracts["react_v2_tool_readiness"]["pure_tool_adapter_preflight"].update(
+    contracts["react_tool_readiness"]["pure_tool_adapter_preflight"].update(
         {
             "referenced_tool_ids": ["lookup_policy"],
             "all_referenced_tools_have_pure_contracts": True,
@@ -1019,7 +1017,7 @@ def test_replay_cross_checks_runtime_trace_tool_intents_against_contracts(
         is True
     )
     assert (
-        valid_intent_shape["checks"]["program_react_v2_tool_readiness_matches_surfaces"]
+        valid_intent_shape["checks"]["program_react_tool_readiness_matches_surfaces"]
         is True
     )
 
@@ -1031,7 +1029,7 @@ def test_replay_cross_checks_runtime_trace_tool_intents_against_contracts(
         is False
     )
     assert (
-        surface_mismatch["checks"]["program_react_v2_tool_readiness_matches_surfaces"]
+        surface_mismatch["checks"]["program_react_tool_readiness_matches_surfaces"]
         is False
     )
     surfaces["module_surfaces"][0]["react"]["declared_tool_refs"] = ["lookup_policy"]
@@ -1084,10 +1082,10 @@ def test_replay_rejects_missing_tool_adapter_blueprint_artifact(
     assert "program_evidence_declaration_mismatch" in replay["error_codes"]
 
 
-def test_react_v2_tool_readiness_blocks_unbounded_tool_schema() -> None:
+def test_react_tool_readiness_blocks_unbounded_tool_schema() -> None:
     intent = ProgramIntent(
-        name="ReactV2UnboundedToolProgram",
-        objective="Use ReActV2 with a declared lookup tool.",
+        name="ReactUnboundedToolProgram",
+        objective="Use ReAct with a declared lookup tool.",
         inputs=["question"],
         outputs=["answer"],
         topology={
@@ -1096,9 +1094,9 @@ def test_react_v2_tool_readiness_blocks_unbounded_tool_schema() -> None:
             "modules": [
                 {
                     "id": "agent",
-                    "primitive": "ReActV2",
+                    "primitive": "ReAct",
                     "signature": {
-                        "name": "ReactV2Agent",
+                        "name": "ReactAgent",
                         "inputs": ["question"],
                         "outputs": ["answer"],
                     },
@@ -1134,7 +1132,7 @@ def test_react_v2_tool_readiness_blocks_unbounded_tool_schema() -> None:
         },
     )
 
-    readiness = build_program_tool_contracts(intent)["react_v2_tool_readiness"]
+    readiness = build_program_tool_contracts(intent)["react_tool_readiness"]
 
     assert (
         readiness["pure_tool_adapter_preflight"]["all_referenced_tool_schemas_bounded"]
@@ -1146,22 +1144,21 @@ def test_react_v2_tool_readiness_blocks_unbounded_tool_schema() -> None:
     )
 
 
-def test_react_v2_tool_readiness_blocks_until_adapter_policy_exists() -> None:
+def test_react_tool_readiness_blocks_until_adapter_policy_exists() -> None:
     intent = ProgramIntent(
-        name="ReactV2ToolProgram",
-        objective="Use ReActV2 with a declared lookup tool.",
+        name="ReactToolProgram",
+        objective="Use ReAct with a declared lookup tool.",
         inputs=["question"],
         outputs=["answer"],
-        options={"enable_react_v2_materialization": True},
         topology={
             "kind": "pipeline",
             "execution_status": "declared_not_materialized",
             "modules": [
                 {
                     "id": "agent",
-                    "primitive": "react_v2",
+                    "primitive": "ReAct",
                     "signature": {
-                        "name": "ReactV2Agent",
+                        "name": "ReactAgent",
                         "inputs": ["question"],
                         "outputs": ["answer"],
                     },
@@ -1187,11 +1184,12 @@ def test_react_v2_tool_readiness_blocks_until_adapter_policy_exists() -> None:
         },
     )
 
-    readiness = build_program_tool_contracts(intent)["react_v2_tool_readiness"]
+    readiness = build_program_tool_contracts(intent)["react_tool_readiness"]
 
-    assert readiness["react_v2_requested"] is True
+    assert readiness["schema_version"] == "program-react-tool-readiness-v1"
+    assert readiness["react_requested"] is True
     assert readiness["declared_tool_ids"] == ["lookup_policy"]
-    assert readiness["react_v2_module_tool_refs"] == ["lookup_policy"]
+    assert readiness["react_module_tool_refs"] == ["lookup_policy"]
     assert readiness["missing_tool_contracts"] == []
     preflight = readiness["pure_tool_adapter_preflight"]
     assert preflight["referenced_tool_ids"] == ["lookup_policy"]
@@ -1203,13 +1201,8 @@ def test_react_v2_tool_readiness_blocks_until_adapter_policy_exists() -> None:
     assert preflight["materialization_status"] == (
         "ready_for_generated_adapter_materialization"
     )
-    assert readiness["ready_for_react_v2_no_tool_materialization"] is False
-    assert readiness["ready_for_react_v2_tool_binding"] is False
-    assert readiness["status"] == "unavailable_typed_core_cutover"
-    assert (
-        "ReActV2 materialization is unavailable during the typed Core cutover"
-        in readiness["production_readiness_blockers"]
-    )
+    assert readiness["ready_for_react_tool_binding"] is False
+    assert readiness["status"] == "blocked_until_generated_tool_adapter_policy"
     assert readiness["effect"]["tool_called"] is False
 
 
