@@ -14,6 +14,7 @@ from dspy.lm15 import (
     TransportError as LMTransportError,
     UnsupportedFeatureError as LMUnsupportedFeatureError,
 )
+from dspy.utils.callback import with_callbacks
 
 from .openai_compatible_provider import OpenAICompatibleProvider
 from .provider_contract import (
@@ -154,14 +155,47 @@ class DSPyTypedLMAdapter(BaseLM):
         if session is None:
             if not items and "request" in kwargs:
                 req = kwargs.pop("request")
-                return super().__call__(req, **kwargs)
-            return super().__call__(*items, **kwargs)
+                return self._call_non_image(req, **kwargs)
+            return self._call_non_image(*items, **kwargs)
         from .image_worker import require_clean_boundary
 
         require_clean_boundary()
         from .image_effects import invoke_image_lm
 
         return invoke_image_lm(self, items, kwargs)
+
+    @with_callbacks
+    def _call_non_image(
+        self,
+        prompt: LMRequest | str | None = None,
+        *,
+        cache: bool | None = None,
+        rollout_id: Any = None,
+        **options: Any,
+    ) -> Any:
+        """Enforce capability flags and indeterminate latch before DSPy cache lookup."""
+        from dspy.clients.errors import error_boundary
+        from dspy.clients.execution import execute, finalize, prepare
+
+        call = prepare(self, prompt, options, cache=cache, rollout_id=rollout_id)
+        with self._operation_lock:
+            if self._indeterminate_latched:
+                with error_boundary(
+                    self.model,
+                    provider=type(self.provider).__name__,
+                    unexpected=True,
+                ):
+                    raise self._transport_error(
+                        "DSPx provider invocation effect is indeterminate",
+                        code=EffectDisposition.EFFECT_INDETERMINATE.value,
+                    ) from None
+            with error_boundary(
+                self.model,
+                provider=type(self.provider).__name__,
+                unexpected=True,
+            ):
+                self._provider_request(call.request)
+        return finalize(self, call, execute(self, call))
 
     def forward(self, request: LMRequest) -> LMResponse:
         """Serialize invocation through response construction and terminal latching."""

@@ -115,7 +115,7 @@ _CURRENT_SOURCE_DELTAS = {
     ),
     "packages/dspx-core/src/dspx/dspy_typed_lm.py": (
         "b4b4127ac151e8fbb6b039d7679cf2169244a37b8fa11e5573843e5b8c64b6f1",
-        "7b8bfaca86f9a846a2d70ad4a07b5f85f5c66cfd327524cfcd3298b42f63bbfb",
+        "a76746c595805a54bcc04774dcfae880537374f7a3d595ffe1718dc8d328d10a",
     ),
     "packages/dspx-core/src/dspx/model_roles.py": (
         "a7a4dc03afcbc2726d62ab4b11b951bf8d32c069652d34423c3ec08e751015a2",

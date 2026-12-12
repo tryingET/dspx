@@ -839,3 +839,113 @@ def test_registry_metadata_and_run_receipt_lm15_context(
     finally:
         cast(Any, soma_lm.provider).close()
         cast(Any, configured_lm.provider).close()
+
+
+def test_cached_adapter_enforces_capability_flags_before_cache_lookup() -> None:
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
+    try:
+        # Warm memory cache with multimodal, tools, and reasoning enabled.
+        img_req = LMRequest(
+            model="stub/echo",
+            messages=(
+                LMMessage(
+                    role="user",
+                    parts=(
+                        LMTextPart(text="cache-mm-check"),
+                        LMImagePart(data=_PNG_B64, media_type="image/png"),
+                    ),
+                ),
+            ),
+        )
+        tool_req = LMRequest(
+            model="stub/echo",
+            messages=(
+                LMMessage(role="user", parts=(LMTextPart(text="cache-tool-check"),)),
+            ),
+            tools=(LMFunctionTool(name="cached_tool"),),
+        )
+        reason_req = LMRequest(
+            model="stub/echo",
+            messages=(
+                LMMessage(role="user", parts=(LMTextPart(text="cache-reason-check"),)),
+            ),
+            config=LMConfig(reasoning=LMReasoning(effort="low")),
+        )
+
+        warm_provider = StubProvider(supports_reasoning=True)
+        warm_lm = DSPyTypedLMAdapter(
+            warm_provider,
+            cache=True,
+            enable_multimodal=True,
+            enable_tools=True,
+            enable_reasoning=True,
+        )
+        assert warm_lm(img_req).text.startswith("stub: cache-mm-check")
+        assert warm_lm(tool_req).text == "stub: cache-tool-check"
+        assert warm_lm(reason_req).text == "stub: cache-reason-check"
+        # Allowed repeat call still hits memory cache without another dispatch.
+        assert warm_lm(tool_req).text == "stub: cache-tool-check"
+        assert warm_provider.attempt_total == 3
+
+        # Disabled capabilities must reject pre-effect instead of returning cached hits.
+        strict_provider = StubProvider()
+        strict_lm = DSPyTypedLMAdapter(
+            strict_provider,
+            cache=True,
+            enable_multimodal=False,
+            enable_tools=False,
+            enable_reasoning=False,
+        )
+        with pytest.raises(_UNSUPPORTED_ERRORS) as mm_exc:
+            strict_lm(img_req)
+        assert "message_part:image" in _error_features(mm_exc.value)
+
+        with pytest.raises(_UNSUPPORTED_ERRORS) as tool_exc:
+            strict_lm(tool_req)
+        assert "tools" in _error_features(tool_exc.value)
+
+        with pytest.raises(_UNSUPPORTED_ERRORS) as reason_exc:
+            strict_lm(reason_req)
+        assert "reasoning" in _error_features(reason_exc.value)
+        assert strict_provider.attempt_total == 0
+    finally:
+        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
+
+
+def test_cached_adapter_enforces_indeterminate_latch_before_cache_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
+    try:
+        cached_req = LMRequest(
+            model="stub/echo",
+            messages=(
+                LMMessage(role="user", parts=(LMTextPart(text="cache-latch-check"),)),
+            ),
+        )
+        poison_req = LMRequest(
+            model="stub/echo",
+            messages=(
+                LMMessage(role="user", parts=(LMTextPart(text="cache-latch-trigger"),)),
+            ),
+        )
+        provider = StubProvider()
+        lm = DSPyTypedLMAdapter(provider, cache=True)
+        assert lm(cached_req).text == "stub: cache-latch-check"
+        assert provider.attempt_total == 1
+
+        def _boom(*args: object, **kwargs: object) -> object:
+            del args, kwargs
+            raise RuntimeError("post-effect response processing failed")
+
+        monkeypatch.setattr("dspx.image_effects.typed_provider_response", _boom)
+        with pytest.raises(dspy.LMTransportError):
+            lm(poison_req)
+
+        # Even though cached_req is warm in memory cache, the latched adapter refuses it.
+        with pytest.raises(dspy.LMTransportError) as latched_exc:
+            lm(cached_req)
+        cause = getattr(latched_exc.value, "__cause__", None)
+        assert getattr(cause, "code", None) == "effect_indeterminate"
+    finally:
+        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
