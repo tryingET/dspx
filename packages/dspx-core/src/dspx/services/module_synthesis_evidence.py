@@ -682,10 +682,10 @@ def _request_tuple_from_request(
     )
 
 
-def _receipt_paths(scan_path: Path, *, max_receipts: int) -> list[Path]:
-    from dspx.services.module_governance import select_bounded_receipt_paths
+def _discover_receipts(scan_path: Path, *, max_receipts: int) -> Any:
+    from dspx.services.module_receipt_discovery import discover_bounded_receipts
 
-    return select_bounded_receipt_paths(scan_path, max_receipts=max_receipts)
+    return discover_bounded_receipts(scan_path, max_receipts=max_receipts)
 
 
 def _load_receipt_for_evidence(
@@ -5487,12 +5487,12 @@ def retrieve_module_synthesis_evidence(
     )
 
     matches: list[ModuleSynthesisEvidenceMatch] = []
-    receipt_scan_errors: list[dict[str, Any]] = []
+    discovery = _discover_receipts(resolved_receipts_path, max_receipts=receipt_limit)
+    receipt_scan_errors: list[dict[str, Any]] = list(discovery.errors)
     exact_match_receipt_scan_errors: list[dict[str, Any]] = []
-    receipt_paths = _receipt_paths(resolved_receipts_path, max_receipts=receipt_limit)
     total_bytes_read = 0
     scanned_count = 0
-    for meta_path in receipt_paths:
+    for meta_path in discovery.paths:
         remaining_bytes = max(0, total_byte_limit - total_bytes_read)
         receipt, receipt_load_error, bytes_read = _load_receipt_for_evidence(
             meta_path,

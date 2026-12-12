@@ -953,3 +953,179 @@ def test_load_bounded_receipt_charges_read_bytes_on_post_read_fstat_oserror(
         "receipt_scan_budget_exceeded",
     ]
     assert calls == 2
+
+
+def test_discover_bounded_receipts_large_synthetic_tree_bounds_work_and_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from dspx.services.module_receipt_discovery import discover_bounded_receipts
+
+    # 1. Complete traversal over 250 receipts + 400 non-receipt files with max_receipts=7
+    #    proves O(max_receipts) heap size, zero stats on non-receipt files, and
+    #    exact deterministic newest-N ordering including mtime_ns ties.
+    full_dir = tmp_path / "full"
+    full_dir.mkdir()
+    for idx in range(400):
+        (full_dir / f"noise_{idx:04d}.txt").write_bytes(b"x")
+    expected_items: list[tuple[int, str]] = []
+    for idx in range(250):
+        meta = full_dir / f"r_{idx:04d}.py.meta.json"
+        meta.write_bytes(b"{}")
+        # Create deliberate ties in groups of 5 so tie-breaking is exercised heavily.
+        ts_ns = (1_700_000_000 + (idx // 5) * 10) * 1_000_000_000
+        os.utime(meta, ns=(ts_ns, ts_ns))
+        expected_items.append((ts_ns, str(meta)))
+    expected_top7 = tuple(
+        Path(path_str) for _, path_str in sorted(expected_items, reverse=True)[:7]
+    )
+
+    res = discover_bounded_receipts(
+        full_dir, max_receipts=7, max_entries=2_000, max_dirs=64, max_depth=8
+    )
+    assert res.complete is True
+    assert res.truncated is False
+    assert res.truncation_reason is None
+    assert res.errors == ()
+    assert res.candidates_seen == 250
+    assert res.entries_visited == 650
+    # Only root stat + 250 receipt stats; 400 noise files are never statted.
+    assert res.stats_performed == 251
+    assert res.max_heap_size == 7
+    assert res.paths == expected_top7
+
+    # 2. Large synthetic tree exceeding entry budget halts early and reports
+    #    incomplete coverage explicitly (both directly and through retrieval).
+    huge_dir = tmp_path / "huge"
+    huge_dir.mkdir()
+    for sub in range(20):
+        subdir = huge_dir / f"d{sub:02d}"
+        subdir.mkdir()
+        for idx in range(40):
+            (subdir / f"f{idx:03d}.py.meta.json").write_bytes(b"{}")
+
+    bounded = discover_bounded_receipts(
+        huge_dir, max_receipts=5, max_entries=120, max_dirs=64, max_depth=8
+    )
+    assert bounded.complete is False
+    assert bounded.truncated is True
+    assert bounded.truncation_reason == "entry_budget_exceeded"
+    assert bounded.entries_visited == 120
+    assert bounded.max_heap_size <= 5
+    assert bounded.stats_performed <= bounded.entries_visited + 1
+    assert any(e["code"] == "receipt_discovery_incomplete" for e in bounded.errors)
+
+    monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_DISCOVERY_ENTRIES", "120")
+    spec = ModuleSpec(
+        name="Summarizer",
+        description="Summarizes text",
+        inputs=["text"],
+        outputs=["summary"],
+        options={"template_version": "simple-v1"},
+    )
+    bundle = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=huge_dir,
+        oracle_index_path=tmp_path / "missing.db",
+        max_receipts=5,
+    )
+    assert bundle.receipts_scanned <= 5
+    assert any(
+        e["code"] == "receipt_discovery_incomplete"
+        and e["reason"] == "entry_budget_exceeded"
+        for e in bundle.receipt_scan_errors
+    )
+
+
+def test_discover_bounded_receipts_dir_depth_symlinks_and_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from dspx.services.module_receipt_discovery import (
+        DEFAULT_MAX_DISCOVERY_DEPTH,
+        DEFAULT_MAX_DISCOVERY_DIRS,
+        DEFAULT_MAX_DISCOVERY_ENTRIES,
+        discover_bounded_receipts,
+        resolve_receipt_discovery_limits,
+    )
+
+    # Env limit validation falls back to defaults on invalid/nonpositive values.
+    for bad in ("", "0", "-5", "abc"):
+        monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_DISCOVERY_ENTRIES", bad)
+        monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_DISCOVERY_DIRS", bad)
+        monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_DISCOVERY_DEPTH", bad)
+        assert resolve_receipt_discovery_limits() == (
+            DEFAULT_MAX_DISCOVERY_ENTRIES,
+            DEFAULT_MAX_DISCOVERY_DIRS,
+            DEFAULT_MAX_DISCOVERY_DEPTH,
+        )
+
+    # 1. Directory cap bounds queue and reports dir_budget_exceeded.
+    wide_dir = tmp_path / "wide"
+    wide_dir.mkdir()
+    for idx in range(12):
+        sub = wide_dir / f"sub{idx:02d}"
+        sub.mkdir()
+        (sub / "item.py.meta.json").write_bytes(b"{}")
+    wide_res = discover_bounded_receipts(
+        wide_dir, max_receipts=10, max_entries=500, max_dirs=4, max_depth=8
+    )
+    assert wide_res.complete is False
+    assert wide_res.truncated is True
+    assert wide_res.truncation_reason == "dir_budget_exceeded"
+    assert wide_res.dirs_visited <= 4
+
+    # 2. Depth cap reports depth_budget_exceeded.
+    deep_dir = tmp_path / "deep"
+    cur = deep_dir
+    for level in range(5):
+        cur = cur / f"l{level}"
+        cur.mkdir(parents=True)
+    (cur / "leaf.py.meta.json").write_bytes(b"{}")
+    deep_res = discover_bounded_receipts(
+        deep_dir, max_receipts=10, max_entries=500, max_dirs=64, max_depth=2
+    )
+    assert deep_res.complete is False
+    assert deep_res.truncated is True
+    assert deep_res.truncation_reason == "depth_budget_exceeded"
+    assert deep_res.paths == ()
+
+    # 3. Symlink directory cycle never loops and completes cleanly.
+    loop_dir = tmp_path / "loop"
+    loop_dir.mkdir()
+    (loop_dir / "ok.py.meta.json").write_bytes(b"{}")
+    (loop_dir / "self_link").symlink_to(loop_dir, target_is_directory=True)
+    loop_res = discover_bounded_receipts(
+        loop_dir, max_receipts=10, max_entries=100, max_dirs=16, max_depth=8
+    )
+    assert loop_res.complete is True
+    assert loop_res.paths == (loop_dir / "ok.py.meta.json",)
+
+    # 4. OSError during scandir marks incomplete coverage without crashing.
+    err_dir = tmp_path / "err"
+    good_sub = err_dir / "a_good"
+    bad_sub = err_dir / "b_bad"
+    good_sub.mkdir(parents=True)
+    bad_sub.mkdir(parents=True)
+    (good_sub / "ok.py.meta.json").write_bytes(b"{}")
+    real_scandir = os.scandir
+
+    def failing_scandir(path):
+        if Path(path) == bad_sub:
+            raise PermissionError("simulated unreadable directory")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", failing_scandir)
+    err_res = discover_bounded_receipts(
+        err_dir, max_receipts=10, max_entries=100, max_dirs=16, max_depth=8
+    )
+    assert err_res.complete is False
+    assert err_res.truncated is False
+    assert err_res.paths == (good_sub / "ok.py.meta.json",)
+    assert any(
+        e["code"] == "receipt_discovery_error" and e["error_type"] == "PermissionError"
+        for e in err_res.errors
+    )

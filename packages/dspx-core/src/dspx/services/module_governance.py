@@ -102,22 +102,9 @@ def resolve_receipt_scan_limits(
 
 
 def select_bounded_receipt_paths(scan_path: Path, *, max_receipts: int) -> list[Path]:
-    if scan_path.is_file():
-        return [scan_path] if scan_path.name.endswith(".meta.json") else []
-    if not scan_path.exists():
-        return []
-    paths = list(scan_path.rglob("*.meta.json"))
-    if len(paths) <= max_receipts:
-        return sorted(paths)
+    from dspx.services.module_receipt_discovery import discover_bounded_receipts
 
-    def _mtime_key(p: Path) -> tuple[int, str]:
-        try:
-            return (p.stat().st_mtime_ns, str(p))
-        except OSError:
-            return (-1, str(p))
-
-    paths.sort(key=_mtime_key, reverse=True)
-    return paths[:max_receipts]
+    return list(discover_bounded_receipts(scan_path, max_receipts=max_receipts).paths)
 
 
 def load_bounded_receipt_for_evidence(
