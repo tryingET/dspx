@@ -73,27 +73,39 @@ printf '[package-check] prove installed dependency versions agree with the lock 
 from importlib.metadata import PackageNotFoundError, distribution, distributions, version
 import json
 from pathlib import Path
+import re
 import sys
 import tomllib
+from urllib.parse import urlsplit, urlunsplit
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 expected = {"dspy": "3.5.0", "gepa": "0.1.4"}
+hex40 = re.compile(r"^[0-9a-f]{40}$")
 with Path(sys.argv[1]).open("rb") as stream:
     lock = tomllib.load(stream)
 locked = {
     canonicalize_name(row["name"]): row["version"] for row in lock["package"]
 }
-locked_git_commits = {}
+locked_git_sources = {}
 for row in lock["package"]:
     source = row.get("source")
     if isinstance(source, dict) and isinstance(source.get("git"), str):
         git_url = source["git"]
-        _, sep, commit_id = git_url.partition("#")
-        assert sep == "#" and len(commit_id) == 40, (row["name"], git_url)
-        locked_git_commits[canonicalize_name(row["name"])] = commit_id.lower()
-assert "gepa" in locked_git_commits, "gepa must be pinned to an exact git commit in uv.lock"
+        parsed = urlsplit(git_url)
+        commit_id = parsed.fragment.lower()
+        assert (
+            parsed.scheme == "https"
+            and parsed.netloc
+            and parsed.path
+            and not parsed.username
+            and not parsed.password
+            and hex40.fullmatch(commit_id)
+        ), (row["name"], git_url)
+        repo_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+        locked_git_sources[canonicalize_name(row["name"])] = (repo_url, commit_id)
+assert "gepa" in locked_git_sources, "gepa must be pinned to an exact git commit in uv.lock"
 for installed in distributions():
     name = canonicalize_name(installed.metadata["Name"])
     if name == "dspx-core":
@@ -104,16 +116,39 @@ for installed in distributions():
         installed.version,
         locked[name],
     )
-    if name in locked_git_commits:
-        direct_url_raw = installed.read_text("direct_url.json")
+    direct_url_raw = installed.read_text("direct_url.json")
+    if name in locked_git_sources:
+        expected_repo_url, expected_commit = locked_git_sources[name]
         assert direct_url_raw, f"git-locked distribution lacks direct_url.json: {name}"
         direct_url = json.loads(direct_url_raw)
-        vcs_info = direct_url.get("vcs_info") or {}
-        assert vcs_info.get("vcs") == "git", (name, direct_url)
-        assert str(vcs_info.get("commit_id", "")).lower() == locked_git_commits[name], (
+        assert isinstance(direct_url, dict), (name, direct_url)
+        assert direct_url.get("subdirectory") is None, (name, direct_url)
+        assert (
+            direct_url.get("archive_info") is None
+            and direct_url.get("dir_info") is None
+        ), (name, direct_url)
+        assert direct_url.get("url") == expected_repo_url, (
+            name,
+            direct_url.get("url"),
+            expected_repo_url,
+        )
+        vcs_info = direct_url.get("vcs_info")
+        assert isinstance(vcs_info, dict) and vcs_info.get("vcs") == "git", (
+            name,
+            direct_url,
+        )
+        installed_commit = str(vcs_info.get("commit_id", "")).lower()
+        assert (
+            hex40.fullmatch(installed_commit)
+            and installed_commit == expected_commit
+        ), (
             name,
             vcs_info.get("commit_id"),
-            locked_git_commits[name],
+            expected_commit,
+        )
+    else:
+        assert direct_url_raw is None, (
+            f"non-git locked distribution has unexpected direct_url.json: {name}"
         )
 for name, required_version in expected.items():
     assert locked.get(name) == required_version, (name, locked.get(name))
@@ -205,23 +240,36 @@ uv pip install --python "$forge_venv_dir/bin/python" --no-deps \
 from importlib.metadata import distributions, entry_points
 import json
 from pathlib import Path
+import re
 import sys
 import tomllib
+from urllib.parse import urlsplit, urlunsplit
 from packaging.utils import canonicalize_name
 
+hex40 = re.compile(r"^[0-9a-f]{40}$")
 with Path(sys.argv[1]).open("rb") as stream:
     lock = tomllib.load(stream)
 locked = {
     canonicalize_name(row["name"]): row["version"] for row in lock["package"]
 }
-locked_git_commits = {}
+locked_git_sources = {}
 for row in lock["package"]:
     source = row.get("source")
     if isinstance(source, dict) and isinstance(source.get("git"), str):
         git_url = source["git"]
-        _, sep, commit_id = git_url.partition("#")
-        assert sep == "#" and len(commit_id) == 40, (row["name"], git_url)
-        locked_git_commits[canonicalize_name(row["name"])] = commit_id.lower()
+        parsed = urlsplit(git_url)
+        commit_id = parsed.fragment.lower()
+        assert (
+            parsed.scheme == "https"
+            and parsed.netloc
+            and parsed.path
+            and not parsed.username
+            and not parsed.password
+            and hex40.fullmatch(commit_id)
+        ), (row["name"], git_url)
+        repo_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+        locked_git_sources[canonicalize_name(row["name"])] = (repo_url, commit_id)
+assert "gepa" in locked_git_sources, "gepa must be pinned to an exact git commit in uv.lock"
 for installed in distributions():
     name = canonicalize_name(installed.metadata["Name"])
     assert name in locked, f"installed distribution absent from lock: {name}"
@@ -230,16 +278,41 @@ for installed in distributions():
         installed.version,
         locked[name],
     )
-    if name in locked_git_commits:
-        direct_url_raw = installed.read_text("direct_url.json")
+    if name in {"dspx-core", "dspx-forge"}:
+        continue
+    direct_url_raw = installed.read_text("direct_url.json")
+    if name in locked_git_sources:
+        expected_repo_url, expected_commit = locked_git_sources[name]
         assert direct_url_raw, f"git-locked distribution lacks direct_url.json: {name}"
         direct_url = json.loads(direct_url_raw)
-        vcs_info = direct_url.get("vcs_info") or {}
-        assert vcs_info.get("vcs") == "git", (name, direct_url)
-        assert str(vcs_info.get("commit_id", "")).lower() == locked_git_commits[name], (
+        assert isinstance(direct_url, dict), (name, direct_url)
+        assert direct_url.get("subdirectory") is None, (name, direct_url)
+        assert (
+            direct_url.get("archive_info") is None
+            and direct_url.get("dir_info") is None
+        ), (name, direct_url)
+        assert direct_url.get("url") == expected_repo_url, (
+            name,
+            direct_url.get("url"),
+            expected_repo_url,
+        )
+        vcs_info = direct_url.get("vcs_info")
+        assert isinstance(vcs_info, dict) and vcs_info.get("vcs") == "git", (
+            name,
+            direct_url,
+        )
+        installed_commit = str(vcs_info.get("commit_id", "")).lower()
+        assert (
+            hex40.fullmatch(installed_commit)
+            and installed_commit == expected_commit
+        ), (
             name,
             vcs_info.get("commit_id"),
-            locked_git_commits[name],
+            expected_commit,
+        )
+    else:
+        assert direct_url_raw is None, (
+            f"non-git locked distribution has unexpected direct_url.json: {name}"
         )
 scripts = {entry.name: entry.value for entry in entry_points(group="console_scripts")}
 assert scripts["dspx-forge"] == "dspx_forge.cli:main"

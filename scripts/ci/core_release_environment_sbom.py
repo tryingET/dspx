@@ -56,8 +56,12 @@ def _direct_url_vcs(
     distribution: metadata.Distribution, owner: str
 ) -> dict[str, str] | None:
     raw = distribution.read_text("direct_url.json")
-    if not raw:
+    if raw is None:
         return None
+    if not raw.strip():
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} direct_url.json is invalid JSON"
+        )
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -68,9 +72,19 @@ def _direct_url_vcs(
         raise CoreReleaseEvidenceError(
             f"installed distribution {owner} direct_url.json must be an object"
         )
+    if parsed.get("archive_info") is not None:
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} non-VCS direct_url.json archive_info is unsupported"
+        )
+    if parsed.get("dir_info") is not None:
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} non-VCS direct_url.json dir_info is unsupported"
+        )
     vcs_info = parsed.get("vcs_info")
     if vcs_info is None:
-        return None
+        raise CoreReleaseEvidenceError(
+            f"installed distribution {owner} direct_url.json lacks vcs_info"
+        )
     if not isinstance(vcs_info, dict):
         raise CoreReleaseEvidenceError(
             f"installed distribution {owner} direct_url.json vcs_info must be an object"

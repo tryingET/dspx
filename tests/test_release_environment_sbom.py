@@ -719,3 +719,138 @@ def test_retained_environment_sbom_rejects_tampered_vcs_properties_or_purl() -> 
             wheel_filename="dspx_core-0.1.0-py3-none-any.whl",
             installed_proof_raw=b'{"proof":"exact"}',
         )
+
+
+@pytest.mark.parametrize(
+    ("raw_direct_url", "message"),
+    [
+        (
+            json.dumps(
+                {
+                    "url": "https://packages.example.invalid/alpha-1.0.whl",
+                    "archive_info": {"hashes": {"sha256": "a" * 64}},
+                }
+            ),
+            "archive_info is unsupported",
+        ),
+        (
+            json.dumps(
+                {
+                    "url": "file:///tmp/local-alpha",
+                    "dir_info": {"editable": False},
+                }
+            ),
+            "dir_info is unsupported",
+        ),
+        (
+            json.dumps({"url": "https://packages.example.invalid/alpha"}),
+            "lacks vcs_info",
+        ),
+        (
+            "",
+            "invalid JSON",
+        ),
+        (
+            json.dumps(
+                {
+                    "url": "https://github.com/gepa-ai/gepa.git",
+                    "subdirectory": "pkg",
+                    "vcs_info": {
+                        "vcs": "git",
+                        "commit_id": "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47",
+                    },
+                }
+            ),
+            "VCS subdirectory is unsupported",
+        ),
+    ],
+)
+def test_direct_url_vcs_fails_closed_for_non_vcs_or_malformed_non_root_direct_urls(
+    raw_direct_url: str,
+    message: str,
+) -> None:
+    module = _load()
+
+    class _FakeDist:
+        def read_text(self, filename: str) -> str | None:
+            return raw_direct_url if filename == "direct_url.json" else None
+
+    with pytest.raises(module.CoreReleaseEvidenceError, match=message):
+        module._direct_url_vcs(_FakeDist(), "alpha")
+
+
+def test_direct_url_vcs_accepts_absent_or_valid_git_direct_url() -> None:
+    module = _load()
+    commit = "a1c0d0339aaac1b547448c3b7f0aa7eab63ecc47"
+
+    class _AbsentDist:
+        def read_text(self, filename: str) -> str | None:
+            del filename
+            return None
+
+    class _GitDist:
+        def read_text(self, filename: str) -> str | None:
+            if filename != "direct_url.json":
+                return None
+            return json.dumps(
+                {
+                    "url": "https://github.com/gepa-ai/gepa.git",
+                    "vcs_info": {"vcs": "git", "commit_id": commit},
+                }
+            )
+
+    assert module._direct_url_vcs(_AbsentDist(), "alpha") is None
+    assert module._direct_url_vcs(_GitDist(), "gepa") == {
+        "type": "git",
+        "url": "https://github.com/gepa-ai/gepa.git",
+        "commit_id": commit,
+    }
+
+
+def test_collect_installed_records_allows_root_archive_and_rejects_non_root_archive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load()
+
+    class _FakeMeta(dict[str, str]):
+        def get_all(self, key: str, failobj: Any = None) -> list[str]:
+            return [] if key == "Requires-Dist" else (failobj or [])
+
+    class _FakeDist:
+        def __init__(self, name: str, version: str, direct_url: str | None) -> None:
+            self.metadata = _FakeMeta({"Name": name, "Version": version})
+            self._direct_url = direct_url
+
+        def read_text(self, filename: str) -> str | None:
+            return self._direct_url if filename == "direct_url.json" else None
+
+    archive_json = json.dumps(
+        {
+            "url": "file:///tmp/wheel.whl",
+            "archive_info": {"hashes": {"sha256": "a" * 64}},
+        }
+    )
+    monkeypatch.setattr(
+        module.metadata,
+        "distributions",
+        lambda: [
+            _FakeDist("dspx-core", "0.3.0", archive_json),
+            _FakeDist("alpha", "1.0.0", None),
+        ],
+    )
+    rows = module.collect_installed_records()
+    assert [row["name"] for row in rows] == ["dspx-core", "alpha"]
+    assert all("vcs" not in row for row in rows)
+
+    monkeypatch.setattr(
+        module.metadata,
+        "distributions",
+        lambda: [
+            _FakeDist("dspx-core", "0.3.0", archive_json),
+            _FakeDist("alpha", "1.0.0", archive_json),
+        ],
+    )
+    with pytest.raises(
+        module.CoreReleaseEvidenceError, match="archive_info is unsupported"
+    ):
+        module.collect_installed_records()
