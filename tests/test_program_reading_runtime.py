@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from multiprocessing import resource_tracker
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -37,7 +38,14 @@ reading_suite_posture = posture.reading_suite_posture
 
 
 @pytest.fixture(scope="module")
-def candidates(tmp_path_factory, reading_suite_posture):
+def candidates(tmp_path_factory, reading_suite_posture, request):
+    # Spawn leaves a tracker child in the pytest worker even after every Process
+    # joins. Reap only our own, including on setup failure, never an inherited fd.
+    # CPython has no public tracker teardown API.
+    tracker = cast(Any, resource_tracker._resource_tracker)
+    if tracker._fd is None:
+        request.addfinalizer(tracker._stop)
+
     root = tmp_path_factory.mktemp("reading-candidates")
     results = {}
     for stage, filename in [
