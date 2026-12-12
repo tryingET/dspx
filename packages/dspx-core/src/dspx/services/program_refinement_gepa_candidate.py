@@ -11,6 +11,7 @@ from typing import Any, Mapping
 from dspx.cache import sha256_text
 from dspx.services.optimize_gepa_materializer import (
     GEPA_PICKLE_FREE_RENDERER,
+    classify_gepa_materialization_state,
     render_pickle_free_gepa_program_code,
 )
 from dspx.services.optimize_gepa_state import (
@@ -116,6 +117,10 @@ def _update_manifest_for_gepa_candidate(
         ),
         encoding="utf-8",
     )
+    state_present = validated_state is not None
+    state_ver = GEPA_STATE_SCHEMA_VERSION if state_present else None
+    payload_tree = optimizer_payload_inventory.get("tree_hash")
+    payload_count = len(optimizer_payload_inventory.get("files") or [])
     lineage_path = candidate_root / "gepa_candidate_lineage.json"
     lineage = {
         "schema_version": "program-gepa-candidate-lineage-v1",
@@ -125,16 +130,11 @@ def _update_manifest_for_gepa_candidate(
         "gepa_refinement_result_path": str(gepa_result_path),
         "gepa_refinement_result_sha256": gepa_result_hash,
         "gepa_optimizer_manifest_sha256": optimizer_manifest_hash,
-        "gepa_optimizer_payload_tree_sha256": optimizer_payload_inventory.get(
-            "tree_hash"
-        ),
-        "gepa_optimizer_payload_file_count": len(
-            optimizer_payload_inventory.get("files") or []
-        ),
+        "gepa_optimizer_payload_tree_sha256": payload_tree,
+        "gepa_optimizer_payload_file_count": payload_count,
         "pickle_free": True,
-        "gepa_state_schema_version": (
-            GEPA_STATE_SCHEMA_VERSION if validated_state is not None else None
-        ),
+        "state_present": state_present,
+        "gepa_state_schema_version": state_ver,
         "gepa_state_sha256": state_sha256,
         "authority": "local_gepa_candidate_lineage_only_non_authoritative",
         "non_authority": {
@@ -220,16 +220,11 @@ def _update_manifest_for_gepa_candidate(
         "gepa_refinement_result_path": str(gepa_result_path),
         "gepa_refinement_result_sha256": gepa_result_hash,
         "gepa_optimizer_manifest_sha256": optimizer_manifest_hash,
-        "gepa_optimizer_payload_tree_sha256": optimizer_payload_inventory.get(
-            "tree_hash"
-        ),
-        "gepa_optimizer_payload_file_count": len(
-            optimizer_payload_inventory.get("files") or []
-        ),
+        "gepa_optimizer_payload_tree_sha256": payload_tree,
+        "gepa_optimizer_payload_file_count": payload_count,
         "pickle_free": True,
-        "gepa_state_schema_version": (
-            GEPA_STATE_SCHEMA_VERSION if validated_state is not None else None
-        ),
+        "state_present": state_present,
+        "gepa_state_schema_version": state_ver,
         "gepa_state_sha256": state_sha256,
         "non_authority": {
             "automatic_promotion": False,
@@ -250,12 +245,8 @@ def _update_manifest_for_gepa_candidate(
             "surface_hashes": surface_hashes,
             "gepa_optimizer_manifest_hash": optimizer_manifest_hash,
             "gepa_optimizer_manifest_path": optimizer_manifest_rel,
-            "gepa_optimizer_payload_tree_hash": optimizer_payload_inventory.get(
-                "tree_hash"
-            ),
-            "gepa_optimizer_payload_file_count": len(
-                optimizer_payload_inventory.get("files") or []
-            ),
+            "gepa_optimizer_payload_tree_hash": payload_tree,
+            "gepa_optimizer_payload_file_count": payload_count,
             "gepa_candidate_lineage_hash": lineage_hash,
             "gepa_candidate_lineage_path": "gepa_candidate_lineage.json",
             "gepa_source_manifest_hash": source_manifest_hash,
@@ -288,26 +279,18 @@ def _upsert_surface(
     schema_version: str,
     generator: str,
 ) -> None:
+    entry = {
+        "kind": kind,
+        "path": path,
+        "content_hash": content_hash,
+        "schema_version": schema_version,
+        "generator": generator,
+    }
     for surface in surfaces:
         if surface.get("kind") == kind:
-            surface.update(
-                {
-                    "path": path,
-                    "content_hash": content_hash,
-                    "schema_version": schema_version,
-                    "generator": generator,
-                }
-            )
+            surface.update(entry)
             return
-    surfaces.append(
-        {
-            "kind": kind,
-            "path": path,
-            "content_hash": content_hash,
-            "schema_version": schema_version,
-            "generator": generator,
-        }
-    )
+    surfaces.append(entry)
 
 
 def _remove_surface(surfaces: list[dict[str, Any]], *, kind: str, path: str) -> None:
@@ -525,8 +508,18 @@ def _refresh_gepa_candidate_behavior_evidence(candidate_root: Path) -> dict[str,
     }
 
     gepa_refinement = _safe_mapping(manifest.get("gepa_refinement"))
+    ep_status = str(episode_summary.get("status") or "failed")
+    exec_ok = ep_status == "passed" and behavior_results_hash is not None
+    readiness = classify_gepa_materialization_state(
+        state_present=bool(gepa_refinement.get("gepa_state_sha256")),
+        behavior_status=ep_status,
+        behavior_results_present=behavior_results_hash is not None,
+    )
+    gepa_refinement.update(readiness)
     gepa_refinement["behavior_refresh"] = {
         "status": "refreshed",
+        "behavior_status": ep_status,
+        "execution_succeeded": exec_ok,
         "behavior_episode_sha256": behavior_episode_hash,
         "behavior_results_sha256": behavior_results_hash,
         "oracle_evidence_removed_as_stale": oracle_evidence_removed,
@@ -584,13 +577,14 @@ def _refresh_gepa_candidate_behavior_evidence(candidate_root: Path) -> dict[str,
         )
         meta_path.write_text(_json_text(meta_payload), encoding="utf-8")
 
+    br_path = str(behavior_results_path) if behavior_results_hash is not None else None
     return {
         "status": "refreshed",
+        "behavior_status": ep_status,
+        "execution_succeeded": exec_ok,
         "behavior_episode_path": str(behavior_episode_path),
         "behavior_episode_sha256": behavior_episode_hash,
-        "behavior_results_path": str(behavior_results_path)
-        if behavior_results_hash is not None
-        else None,
+        "behavior_results_path": br_path,
         "behavior_results_sha256": behavior_results_hash,
         "summary": _safe_mapping(behavior_episode_payload.get("summary")),
         "oracle_evidence_removed": oracle_evidence_removed,
@@ -726,9 +720,16 @@ def materialize_gepa_refinement_candidate(
             shutil.rmtree(artifact_root, ignore_errors=True)
         raise
     candidate_manifest_path = artifact_root / "manifest.json"
+    gepa_ref = _safe_mapping(updated_manifest.get("gepa_refinement"))
+    gepa_out = _safe_mapping(gepa_result.get("gepa_output"))
+    opt_prog = _safe_mapping(optimizer_manifest.get("program"))
+    candidate_ident = _identity_from_manifest(updated_manifest)
     result = {
         "schema_version": PROGRAM_REFINEMENT_GEPA_CANDIDATE_RESULT_SCHEMA,
         "status": "materialized",
+        "materialization_mode": gepa_ref.get("materialization_mode"),
+        "executable": bool(gepa_ref.get("executable")),
+        "non_executable_reason": gepa_ref.get("non_executable_reason"),
         "created_from": {
             "manifest_path": str(manifest_path),
             "gepa_refinement_result_path": str(gepa_result_path),
@@ -737,15 +738,11 @@ def materialize_gepa_refinement_candidate(
         "source_identity": dict(source_identity),
         "gepa_output": {
             "copied_to": str(artifact_root / "gepa_optimizer_output"),
-            "manifest_sha256": str(
-                _safe_mapping(gepa_result.get("gepa_output")).get("manifest_sha256")
-            ),
+            "manifest_sha256": str(gepa_out.get("manifest_sha256")),
             "payload_tree_sha256": optimizer_payload_inventory.get("tree_hash"),
             "payload_file_count": len(optimizer_payload_inventory.get("files") or []),
             "source_program_sha256": source_program_hash,
-            "optimizer_manifest_program_sha256": str(
-                _safe_mapping(optimizer_manifest.get("program")).get("sha256")
-            ),
+            "optimizer_manifest_program_sha256": str(opt_prog.get("sha256")),
             METRIC_HONESTY_FIELD: metric_honesty,
         },
         "behavior_refresh": behavior_refresh,
@@ -755,14 +752,10 @@ def materialize_gepa_refinement_candidate(
             "request_id": _safe_mapping(updated_manifest.get("request")).get(
                 "request_id"
             ),
-            "candidate_id": _identity_from_manifest(updated_manifest).get(
-                "candidate_id"
-            ),
-            "assembly_id": _identity_from_manifest(updated_manifest).get("assembly_id"),
-            "episode_id": _identity_from_manifest(updated_manifest).get("episode_id"),
-            "receipt_bundle_id": _identity_from_manifest(updated_manifest).get(
-                "receipt_bundle_id"
-            ),
+            "candidate_id": candidate_ident.get("candidate_id"),
+            "assembly_id": candidate_ident.get("assembly_id"),
+            "episode_id": candidate_ident.get("episode_id"),
+            "receipt_bundle_id": candidate_ident.get("receipt_bundle_id"),
             "promotion_state": "not_promoted",
         },
         "effect": {

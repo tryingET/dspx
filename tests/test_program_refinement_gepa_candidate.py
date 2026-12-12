@@ -238,6 +238,9 @@ def test_program_refine_materialize_gepa_candidate_creates_local_non_authoritati
     assert payload == json.loads(result_out.read_text(encoding="utf-8"))
     assert payload["schema_version"] == "program-refinement-gepa-candidate-result-v1"
     assert payload["status"] == "materialized"
+    assert payload["materialization_mode"] == "artifact_only_missing_gepa_state"
+    assert payload["executable"] is False
+    assert payload["non_executable_reason"] == "missing_pickle_free_gepa_state"
     assert payload["candidate"]["promotion_state"] == "not_promoted"
     assert payload["effect"] == {
         "local_gepa_candidate_generated": True,
@@ -252,6 +255,8 @@ def test_program_refine_materialize_gepa_candidate_creates_local_non_authoritati
     assert payload["gepa_output"]["payload_tree_sha256"]
     assert payload["gepa_output"]["payload_file_count"] == 1
     assert payload["behavior_refresh"]["status"] == "refreshed"
+    assert payload["behavior_refresh"]["behavior_status"] == "failed"
+    assert payload["behavior_refresh"]["execution_succeeded"] is False
     assert payload["behavior_refresh"]["behavior_results_sha256"] is None
     assert payload["behavior_refresh"]["oracle_evidence_removed"] is True
     assert (outdir / "manifest.json").exists()
@@ -1315,3 +1320,198 @@ def test_program_refine_materialize_gepa_candidate_refuses_pickle_payload(
     assert result.exit_code == 2
     assert "forbidden pickle artifact" in (result.stdout + result.stderr)
     assert not outdir.exists()
+
+
+def test_gepa_candidate_distinguishes_artifact_only_failed_refresh_and_executable_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import sys
+
+    from dspx.services.optimize_gepa_state import (
+        GEPA_STATE_FILENAME,
+        save_gepa_state,
+    )
+
+    _setup_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("DSPX_REPLAY_FIXTURE_JSON", json.dumps({"urgency": "high"}))
+    program_root = _materialize_source(tmp_path)
+
+    def _load_module(root: Path, mod_name: str, filename: str):
+        spec = importlib.util.spec_from_file_location(mod_name, root / filename)
+        assert spec is not None and spec.loader is not None
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        return loaded
+
+    def _run_materialize(gepa_result: Path, outdir: Path):
+        return runner.invoke(
+            app,
+            [
+                "program-refine",
+                "materialize-gepa-candidate",
+                "--manifest",
+                str(program_root / "manifest.json"),
+                "--gepa-result",
+                str(gepa_result),
+                "--outdir",
+                str(outdir),
+                "--json",
+            ],
+        )
+
+    # 1. Nonprotected missing-state / compiled.bin -> artifact-only, fail-closed execution.
+    missing_gepa = _write_ready_gepa_result(tmp_path / "case_missing", program_root)
+    missing_out = tmp_path / "cand_missing"
+    res_missing = _run_materialize(missing_gepa, missing_out)
+    assert res_missing.exit_code == 0, res_missing.output
+    p_missing = json.loads(res_missing.stdout)
+    assert p_missing["status"] == "materialized"
+    assert p_missing["materialization_mode"] == "artifact_only_missing_gepa_state"
+    assert p_missing["executable"] is False
+    assert p_missing["non_executable_reason"] == "missing_pickle_free_gepa_state"
+    assert p_missing["behavior_refresh"]["status"] == "refreshed"
+    assert p_missing["behavior_refresh"]["behavior_status"] == "failed"
+    assert p_missing["behavior_refresh"]["execution_succeeded"] is False
+    m_missing = json.loads((missing_out / "manifest.json").read_text(encoding="utf-8"))
+    assert m_missing["gepa_refinement"]["status"] == "materialized_local_candidate"
+    assert m_missing["gepa_refinement"]["executable"] is False
+    assert m_missing["gepa_refinement"]["state_present"] is False
+    prev_sig, prev_mod = sys.modules.get("signature"), sys.modules.get("module")
+    try:
+        sys.modules["signature"] = _load_module(
+            missing_out, "signature", "signature.py"
+        )
+        sys.modules["module"] = _load_module(missing_out, "module", "module.py")
+        prog_missing = _load_module(missing_out, "cand_missing_prog", "program.py")
+        scope = prog_missing.intent_summary()["materialization_scope"]
+        assert scope["state_present"] is False
+        assert scope["state_schema_version"] is None
+        assert scope["materialization_mode"] == "artifact_only_missing_gepa_state"
+        with pytest.raises(RuntimeError, match="missing validated pickle-free state"):
+            prog_missing.build_program()
+    finally:
+        if prev_sig is None:
+            sys.modules.pop("signature", None)
+        else:
+            sys.modules["signature"] = prev_sig
+        if prev_mod is None:
+            sys.modules.pop("module", None)
+        else:
+            sys.modules["module"] = prev_mod
+
+    # Build a valid pickle-free gepa_state.json matching the source program.
+    prev_sig, prev_mod = sys.modules.get("signature"), sys.modules.get("module")
+    try:
+        sys.modules["signature"] = _load_module(
+            program_root, "signature", "signature.py"
+        )
+        sys.modules["module"] = _load_module(program_root, "module", "module.py")
+        src_prog = _load_module(program_root, "src_prog_valid", "program.py")
+        compiled = src_prog.build_program()
+    finally:
+        if prev_sig is None:
+            sys.modules.pop("signature", None)
+        else:
+            sys.modules["signature"] = prev_sig
+        if prev_mod is None:
+            sys.modules.pop("module", None)
+        else:
+            sys.modules["module"] = prev_mod
+
+    def _rewrite_gepa_with_state(case_dir: Path, *, corrupt_predictor: bool) -> Path:
+        gepa_result = _write_ready_gepa_result(case_dir, program_root)
+        opt_root = case_dir / "program-gepa"
+        (opt_root / "compiled.bin").unlink()
+        state_artifact = save_gepa_state(
+            compiled,
+            out_dir=opt_root,
+            input_keys=["ticket_text"],
+            output_keys=["urgency"],
+            dspy_version="3.5.0",
+            gepa_version="0.1.4",
+            dspx_version="0.3.0",
+        )
+        if corrupt_predictor:
+            sp = opt_root / GEPA_STATE_FILENAME
+            state_obj = json.loads(sp.read_text(encoding="utf-8"))
+            state_obj["predictors"][0]["name"] = "mismatched_predictor"
+            _write_json(sp, state_obj)
+            new_sha = hashlib.sha256(sp.read_bytes()).hexdigest()
+            meta_p = opt_root / "metadata.json"
+            meta_obj = json.loads(meta_p.read_text(encoding="utf-8"))
+            meta_obj["state_sha256"] = new_sha
+            _write_json(meta_p, meta_obj)
+            state_artifact = {
+                **state_artifact,
+                "sha256": new_sha,
+                "size_bytes": sp.stat().st_size,
+            }
+        mpath = opt_root / "manifest.json"
+        om = json.loads(mpath.read_text(encoding="utf-8"))
+        om["gepa"]["state_artifact"] = state_artifact
+        om["output_payload"] = _optimizer_payload_inventory(opt_root)
+        _write_json(mpath, om)
+        mhash = hashlib.sha256(mpath.read_bytes()).hexdigest()
+        rp = json.loads(gepa_result.read_text(encoding="utf-8"))
+        rp["gepa_output"]["manifest_sha256"] = mhash
+        _write_json(gepa_result, rp)
+        return gepa_result
+
+    # 2. Valid gepa_state.json + passing refresh -> executable_state.
+    valid_gepa = _rewrite_gepa_with_state(
+        tmp_path / "case_valid", corrupt_predictor=False
+    )
+    valid_out = tmp_path / "cand_valid"
+    res_valid = _run_materialize(valid_gepa, valid_out)
+    assert res_valid.exit_code == 0, res_valid.output
+    p_valid = json.loads(res_valid.stdout)
+    assert p_valid["status"] == "materialized"
+    assert p_valid["materialization_mode"] == "executable_state"
+    assert p_valid["executable"] is True
+    assert p_valid["non_executable_reason"] is None
+    assert p_valid["behavior_refresh"]["status"] == "refreshed"
+    assert p_valid["behavior_refresh"]["behavior_status"] == "passed"
+    assert p_valid["behavior_refresh"]["execution_succeeded"] is True
+    assert p_valid["behavior_refresh"]["behavior_results_sha256"] is not None
+    m_valid = json.loads((valid_out / "manifest.json").read_text(encoding="utf-8"))
+    assert m_valid["gepa_refinement"]["executable"] is True
+    assert m_valid["gepa_refinement"]["state_present"] is True
+    assert m_valid["gepa_refinement"]["materialization_mode"] == "executable_state"
+    prev_sig, prev_mod = sys.modules.get("signature"), sys.modules.get("module")
+    try:
+        sys.modules["signature"] = _load_module(valid_out, "signature", "signature.py")
+        sys.modules["module"] = _load_module(valid_out, "module", "module.py")
+        prog_valid = _load_module(valid_out, "cand_valid_prog", "program.py")
+        valid_scope = prog_valid.intent_summary()["materialization_scope"]
+        assert valid_scope["state_present"] is True
+        assert valid_scope["materialization_mode"] == "executable_state"
+        assert prog_valid.build_program() is not None
+    finally:
+        if prev_sig is None:
+            sys.modules.pop("signature", None)
+        else:
+            sys.modules["signature"] = prev_sig
+        if prev_mod is None:
+            sys.modules.pop("module", None)
+        else:
+            sys.modules["module"] = prev_mod
+
+    # 3. Valid gepa_state.json schema whose behavior refresh fails -> artifact_only_behavior_refresh_failed.
+    bad_refresh_gepa = _rewrite_gepa_with_state(
+        tmp_path / "case_failed_refresh", corrupt_predictor=True
+    )
+    bad_refresh_out = tmp_path / "cand_failed_refresh"
+    res_bad = _run_materialize(bad_refresh_gepa, bad_refresh_out)
+    assert res_bad.exit_code == 0, res_bad.output
+    p_bad = json.loads(res_bad.stdout)
+    assert p_bad["status"] == "materialized"
+    assert p_bad["materialization_mode"] == "artifact_only_behavior_refresh_failed"
+    assert p_bad["executable"] is False
+    assert p_bad["non_executable_reason"] == "behavior_refresh_failed"
+    assert p_bad["behavior_refresh"]["status"] == "refreshed"
+    assert p_bad["behavior_refresh"]["behavior_status"] == "failed"
+    assert p_bad["behavior_refresh"]["execution_succeeded"] is False
+    m_bad = json.loads((bad_refresh_out / "manifest.json").read_text(encoding="utf-8"))
+    assert m_bad["gepa_refinement"]["state_present"] is True
+    assert m_bad["gepa_refinement"]["executable"] is False

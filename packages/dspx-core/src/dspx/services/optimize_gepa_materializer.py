@@ -16,6 +16,30 @@ from dspx.services.optimize_gepa_state import (
 
 GEPA_PICKLE_FREE_RENDERER = "gepa_pickle_free_state_materializer"
 
+
+def classify_gepa_materialization_state(
+    *,
+    state_present: bool,
+    behavior_status: str | None,
+    behavior_results_present: bool,
+) -> dict[str, Any]:
+    if not state_present:
+        mode = "artifact_only_missing_gepa_state"
+        reason: str | None = "missing_pickle_free_gepa_state"
+    elif behavior_status != "passed" or not behavior_results_present:
+        mode = "artifact_only_behavior_refresh_failed"
+        reason = "behavior_refresh_failed"
+    else:
+        mode = "executable_state"
+        reason = None
+    return {
+        "materialization_mode": mode,
+        "executable": reason is None,
+        "state_present": state_present,
+        "non_executable_reason": reason,
+    }
+
+
 _APPLY_STATE_TEMPLATE = """\
 def _apply_gepa_optimized_state(program: dspy.Module, state: dict[str, Any]) -> dspy.Module:
     predictors = dict(program.named_predictors())
@@ -312,7 +336,11 @@ def _extract_base_program_factory(
     return "build_module_student", "build_module_student" not in imported_names, False
 
 
-def _intent_summary_block(name: str, quality_criteria: list[Any]) -> str:
+def _intent_summary_block(
+    name: str, quality_criteria: list[Any], *, state_present: bool
+) -> str:
+    mode = "executable_state" if state_present else "artifact_only_missing_gepa_state"
+    schema_expr = "GEPA_STATE_SCHEMA_VERSION" if state_present else "None"
     return (
         "def intent_summary() -> dict[str, object]:\n"
         "    return {\n"
@@ -326,7 +354,9 @@ def _intent_summary_block(name: str, quality_criteria: list[Any]) -> str:
         "            'topology_materialized': True,\n"
         f"            'current_renderer': {GEPA_PICKLE_FREE_RENDERER!r},\n"
         "            'pickle_free': True,\n"
-        "            'state_schema_version': GEPA_STATE_SCHEMA_VERSION,\n"
+        f"            'state_present': {state_present!r},\n"
+        f"            'materialization_mode': {mode!r},\n"
+        f"            'state_schema_version': {schema_expr},\n"
         "        },\n"
         "    }\n"
     )
@@ -366,52 +396,53 @@ def render_pickle_free_gepa_program_code(
         else "from module import io_spec, normalize_output, output_weights"
     )
 
+    common_consts = [
+        f"OBJECTIVE = {objective!r}",
+        f"CONSTRAINTS = {constraints!r}",
+        f"METRIC = {metric!r}",
+        "PROGRAM_TEMPLATE_VERSION = 'program-candidate-assembly-v1'",
+    ]
+    state_consts = [
+        f"GEPA_STATE_FILENAME = {GEPA_STATE_FILENAME!r}",
+        f"GEPA_STATE_SCHEMA_VERSION = {GEPA_STATE_SCHEMA_VERSION!r}",
+        f"GEPA_STATE_SHA256 = {normalized_sha!r}",
+        f"GEPA_OPTIMIZED_STATE = {validated_state!r}",
+    ]
+    student_fn = [
+        "def build_student(*, use_cot: bool = False) -> dspy.Module:",
+        "    _ = use_cot",
+        "    return build_program()",
+    ]
     if protected_snapshot:
         if validated_state is None:
             raise ValueError(
                 "protected_snapshot materialization requires validated pickle-free GEPA state"
             )
-        rendered = "\n".join(
-            [
-                "from typing import Any",
-                "",
-                "import dspy",
-                "",
-                import_line,
-                "",
-                f"OBJECTIVE = {objective!r}",
-                f"CONSTRAINTS = {constraints!r}",
-                f"METRIC = {metric!r}",
-                "PROGRAM_TEMPLATE_VERSION = 'program-candidate-assembly-v1'",
-                f"GEPA_STATE_FILENAME = {GEPA_STATE_FILENAME!r}",
-                f"GEPA_STATE_SCHEMA_VERSION = {GEPA_STATE_SCHEMA_VERSION!r}",
-                f"GEPA_STATE_SHA256 = {normalized_sha!r}",
-                f"GEPA_OPTIMIZED_STATE = {validated_state!r}",
-                "",
-                "",
-                _APPLY_STATE_TEMPLATE.rstrip(),
-                "",
-                "",
-                "def build_program() -> dspy.Module:",
-                f"    return _apply_gepa_optimized_state({factory_name}(), GEPA_OPTIMIZED_STATE)",
-                "",
-                "",
-                "def build_student(*, use_cot: bool = False) -> dspy.Module:",
-                "    _ = use_cot",
-                "    return build_program()",
-                "",
-                "",
-                _intent_summary_block(name, quality_criteria),
-            ]
-        )
-        return (
-            rendered
-            if not include_base_prefix or base_program_code is None
-            else base_program_code.rstrip() + "\n\n" + rendered
-        )
-
-    loader_code = "\n".join(
-        [
+        lines = [
+            "from typing import Any",
+            "",
+            "import dspy",
+            "",
+            import_line,
+            "",
+            *common_consts,
+            *state_consts,
+            "",
+            "",
+            _APPLY_STATE_TEMPLATE.rstrip(),
+            "",
+            "",
+            "def build_program() -> dspy.Module:",
+            f"    return _apply_gepa_optimized_state({factory_name}(), GEPA_OPTIMIZED_STATE)",
+            "",
+            "",
+            *student_fn,
+            "",
+            "",
+            _intent_summary_block(name, quality_criteria, state_present=True),
+        ]
+    else:
+        lines = [
             "import json",
             "from pathlib import Path",
             "from typing import Any",
@@ -420,15 +451,9 @@ def render_pickle_free_gepa_program_code(
             "",
             import_line,
             "",
-            f"OBJECTIVE = {objective!r}",
-            f"CONSTRAINTS = {constraints!r}",
-            f"METRIC = {metric!r}",
-            "PROGRAM_TEMPLATE_VERSION = 'program-candidate-assembly-v1'",
+            *common_consts,
             "GEPA_OPTIMIZER_OUTPUT_DIR = 'gepa_optimizer_output'",
-            f"GEPA_STATE_FILENAME = {GEPA_STATE_FILENAME!r}",
-            f"GEPA_STATE_SCHEMA_VERSION = {GEPA_STATE_SCHEMA_VERSION!r}",
-            f"GEPA_STATE_SHA256 = {normalized_sha!r}",
-            f"GEPA_OPTIMIZED_STATE = {validated_state!r}",
+            *state_consts,
             "FORBIDDEN_PICKLE_SUFFIXES = ('.pkl', '.pickle', '.dill')",
             "",
             "",
@@ -443,9 +468,7 @@ def render_pickle_free_gepa_program_code(
             f"    return _apply_gepa_optimized_state({factory_name}(), state)",
             "",
             "",
-            "def build_student(*, use_cot: bool = False) -> dspy.Module:",
-            "    _ = use_cot",
-            "    return build_program()",
+            *student_fn,
             "",
             "",
             "def run_with_observability(**inputs: object) -> dspy.Prediction:",
@@ -463,9 +486,11 @@ def render_pickle_free_gepa_program_code(
             "        end_observability_run(started, status=end_status)",
             "",
             "",
-            _intent_summary_block(name, quality_criteria),
+            _intent_summary_block(
+                name, quality_criteria, state_present=validated_state is not None
+            ),
         ]
-    )
-    if base_program_code is None:
-        return loader_code
-    return base_program_code.rstrip() + "\n\n" + loader_code
+    rendered = "\n".join(lines)
+    if not include_base_prefix or base_program_code is None:
+        return rendered
+    return base_program_code.rstrip() + "\n\n" + rendered

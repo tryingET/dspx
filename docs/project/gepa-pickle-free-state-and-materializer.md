@@ -68,6 +68,20 @@ Implemented in:
 - In protected snapshot mode (`protected_snapshot=True`), filesystem reads and tracing imports are omitted so the rendered candidate satisfies `validate_generated_program_snapshot_sources` (the Soomfon snapshot membrane in `soomfon_evaluation_runtime.py` / `soomfon_evaluation_schema.py`).
 - Passes `_verify_generated_program_surfaces_safety`, fresh-process `eval_behavior.py` refresh, `program-run`, and executable `execute_run_receipt` local replay with **`DSPX_ALLOW_UNSAFE_GEPA_PICKLE_SHA256` completely unset**.
 
+### Executable vs. artifact-only materialization classification (AK10297)
+
+Nonprotected materialization (`protected_snapshot=False`) can still materialize hash-bound optimizer artifacts that lack `gepa_state.json` (for example, legacy non-pickle `compiled.bin` payloads) or whose post-rewrite behavior refresh fails, while remaining strictly fail-closed at execution time. To prevent consumers from confusing artifact-only materialization with an executable candidate, `materialize_gepa_refinement_candidate` classifies every materialized candidate via `classify_gepa_materialization_state` and records explicit readiness fields alongside the existing v1 schema keys (`status: "materialized"`, `gepa_refinement.status: "materialized_local_candidate"`, `behavior_refresh.status: "refreshed"`):
+
+| Case | `materialization_mode` | `executable` | `state_present` | `non_executable_reason` | `behavior_refresh.execution_succeeded` |
+|---|---|---|---|---|---|
+| Valid `gepa_state.json` + passing `eval_behavior.py` (`behavior_results.json` present) | `"executable_state"` | `true` | `true` | `null` | `true` |
+| Nonprotected missing `gepa_state.json` (e.g. `compiled.bin` only, no pickle) | `"artifact_only_missing_gepa_state"` | `false` | `false` | `"missing_pickle_free_gepa_state"` | `false` |
+| Valid `gepa_state.json` whose behavior refresh failed | `"artifact_only_behavior_refresh_failed"` | `false` | `true` | `"behavior_refresh_failed"` | `false` |
+
+- **Fail-closed execution:** For `"artifact_only_missing_gepa_state"`, `program.py` embeds `GEPA_OPTIMIZED_STATE = None` and `verify_optimizer_output()` raises `RuntimeError("GEPA optimizer output is missing validated pickle-free state (gepa_state.json); pickle loading is disabled")`. `intent_summary()["materialization_scope"]` reports `state_present: False`, `state_schema_version: None`, and `materialization_mode: "artifact_only_missing_gepa_state"`.
+- **Protected snapshot preservation:** In `protected_snapshot=True` mode, missing `gepa_state.json` continues to fail closed during materialization (`ValueError`) and never emits an artifact-only candidate.
+- **Backward compatibility:** Existing v1 top-level `status` strings are preserved for downstream foundry closure and contract validators; any breaking v2 status/schema change must be routed to its contract owner.
+
 ## 3. Nonclaims
 
 This contract removes the pickle-backed persistence and loading blockers for trusted-local GEPA admission. It does **not** by itself establish:

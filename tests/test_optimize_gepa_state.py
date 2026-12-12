@@ -720,3 +720,57 @@ def test_protected_snapshot_gepa_materializer_strips_single_module_base_prefix(
             sys.modules.pop("module", None)
         else:
             sys.modules["module"] = previous_mod
+
+
+def test_classify_gepa_materialization_state_and_nonprotected_scope_metadata() -> None:
+    from dspx.services.optimize_gepa_materializer import (
+        classify_gepa_materialization_state,
+    )
+
+    assert classify_gepa_materialization_state(
+        state_present=False,
+        behavior_status="failed",
+        behavior_results_present=False,
+    ) == {
+        "materialization_mode": "artifact_only_missing_gepa_state",
+        "executable": False,
+        "state_present": False,
+        "non_executable_reason": "missing_pickle_free_gepa_state",
+    }
+    assert classify_gepa_materialization_state(
+        state_present=True,
+        behavior_status="failed",
+        behavior_results_present=False,
+    ) == {
+        "materialization_mode": "artifact_only_behavior_refresh_failed",
+        "executable": False,
+        "state_present": True,
+        "non_executable_reason": "behavior_refresh_failed",
+    }
+    assert classify_gepa_materialization_state(
+        state_present=True,
+        behavior_status="passed",
+        behavior_results_present=True,
+    ) == {
+        "materialization_mode": "executable_state",
+        "executable": True,
+        "state_present": True,
+        "non_executable_reason": None,
+    }
+
+    intent = {
+        "name": "TicketClassifier",
+        "objective": "Classify tickets",
+        "inputs": ["ticket_text"],
+        "outputs": ["urgency"],
+    }
+    missing_code = render_pickle_free_gepa_program_code(
+        intent, state=None, state_sha256=None, protected_snapshot=False
+    )
+    assert "'state_present': False" in missing_code
+    assert "'materialization_mode': 'artifact_only_missing_gepa_state'" in missing_code
+    assert "'state_schema_version': None" in missing_code
+    with pytest.raises(ValueError, match="requires validated pickle-free GEPA state"):
+        render_pickle_free_gepa_program_code(
+            intent, state=None, state_sha256=None, protected_snapshot=True
+        )

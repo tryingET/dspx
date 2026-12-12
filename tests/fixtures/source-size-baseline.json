@@ -72,7 +72,7 @@
   "packages/dspx-core/src/dspx/services/program_refinement_comparison.py": 975,
   "packages/dspx-core/src/dspx/services/program_refinement_episode.py": 1421,
   "packages/dspx-core/src/dspx/services/program_refinement_gepa.py": 992,
-  "packages/dspx-core/src/dspx/services/program_refinement_gepa_candidate.py": 796,
+  "packages/dspx-core/src/dspx/services/program_refinement_gepa_candidate.py": 789,
   "packages/dspx-core/src/dspx/services/program_refinement_gepa_candidate_contracts.py": 957,
   "packages/dspx-core/src/dspx/services/program_refinement_workflow.py": 597,
   "packages/dspx-core/src/dspx/services/program_runtime_episode.py": 2557,
