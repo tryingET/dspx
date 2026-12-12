@@ -234,6 +234,61 @@ rules:
       - typecheck_core
       - pytest_provider_runtime
 
+  - match: "packages/dspx-core/src/dspx/dspy_adapter.py"
+    category: provider_boundary
+    impact_group: provider_runtime
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_provider_runtime
+      - pytest_program_runtime_episode
+
+  - match: "packages/dspx-core/src/dspx/lm15_*.py"
+    category: provider_boundary
+    impact_group: provider_runtime
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_provider_runtime
+
+  - match: "packages/dspx-core/src/dspx/services/program_react*.py"
+    category: program_react_runtime
+    impact_group: provider_runtime
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_program_react
+
+  - match: "packages/dspx-core/src/dspx/services/agent_service.py"
+    category: program_react_runtime
+    impact_group: provider_runtime
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_program_react
+
+  - match: "packages/dspx-core/src/dspx/services/program_rlm*.py"
+    category: program_rlm_flex_runtime
+    impact_group: program_rlm_flex
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_program_rlm_flex
+
+  - match: "packages/dspx-core/src/dspx/services/program_flex*.py"
+    category: program_rlm_flex_runtime
+    impact_group: program_rlm_flex
+    risk: expanded
+    commands:
+      - ruff_touched
+      - typecheck_core
+      - pytest_program_rlm_flex
+
   - match: "packages/dspx-core/src/dspx/provider_contract.py"
     category: provider_boundary
     impact_group: provider_runtime

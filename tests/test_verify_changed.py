@@ -1304,3 +1304,102 @@ def test_program_runtime_replay_executor_is_mapped() -> None:
     assert "unmapped path" not in str(plan.get("wide_reason"))
     assert plan["classifications"][0]["category"] == ("program_runtime_replay_boundary")
     assert "pytest_program_runtime_episode" in _command_ids(plan)
+
+
+@pytest.mark.parametrize(
+    "path,category,expected_command,expected_test",
+    [
+        (
+            "packages/dspx-core/src/dspx/dspy_adapter.py",
+            "provider_boundary",
+            "pytest_provider_runtime",
+            "tests/test_lm15_rich_wave3.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/lm15_parts.py",
+            "provider_boundary",
+            "pytest_provider_runtime",
+            "tests/test_lm15_rich_wave3.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/lm15_translation.py",
+            "provider_boundary",
+            "pytest_provider_runtime",
+            "tests/test_lm15_rich_wave3.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/lm15_openai_codec.py",
+            "provider_boundary",
+            "pytest_provider_runtime",
+            "tests/test_lm15_rich_wave3.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_react.py",
+            "program_react_runtime",
+            "pytest_program_react",
+            "tests/test_program_react.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_react_history.py",
+            "program_react_runtime",
+            "pytest_program_react",
+            "tests/test_program_react.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_react_tools.py",
+            "program_react_runtime",
+            "pytest_program_react",
+            "tests/test_program_react.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/agent_service.py",
+            "program_react_runtime",
+            "pytest_program_react",
+            "tests/test_agent_service.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_rlm.py",
+            "program_rlm_flex_runtime",
+            "pytest_program_rlm_flex",
+            "tests/test_program_rlm.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_rlm_history.py",
+            "program_rlm_flex_runtime",
+            "pytest_program_rlm_flex",
+            "tests/test_program_rlm.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_rlm_support.py",
+            "program_rlm_flex_runtime",
+            "pytest_program_rlm_flex",
+            "tests/test_program_rlm.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_flex.py",
+            "program_rlm_flex_runtime",
+            "pytest_program_rlm_flex",
+            "tests/test_program_flex.py",
+        ),
+        (
+            "packages/dspx-core/src/dspx/services/program_flex_state.py",
+            "program_rlm_flex_runtime",
+            "pytest_program_rlm_flex",
+            "tests/test_program_flex.py",
+        ),
+    ],
+)
+def test_wave3_to_wave5_dspy35_runtime_modules_are_mapped(
+    path: str,
+    category: str,
+    expected_command: str,
+    expected_test: str,
+) -> None:
+    plan = _plan(path)
+    assert plan["risk"] == "expanded"
+    assert plan["full_verification_required"] is False
+    assert "unmapped path" not in str(plan.get("wide_reason"))
+    assert plan["classifications"][0]["category"] == category
+    assert expected_command in _command_ids(plan)
+    loaded = _load_module()
+    assert expected_test in loaded.COMMAND_REGISTRY[expected_command].command
