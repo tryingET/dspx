@@ -190,10 +190,23 @@ def _verify_manifest_for_state(out_dir: Path, state_path: Path) -> dict[str, Any
     return manifest
 
 
+def _resolve_non_symlink_dir(out_dir: Path) -> Path:
+    raw = Path(out_dir).expanduser()
+    if raw.is_symlink():
+        raise GEPAStateError(
+            f"GEPA optimizer output directory cannot be a symlink: {raw}"
+        )
+    return raw.resolve()
+
+
+def _is_valid_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
 def load_gepa_state(out_dir: Path, *, verify_manifest: bool = True) -> dict[str, Any]:
     """Load and strictly validate pickle-free GEPA state from an optimizer output dir."""
 
-    root = Path(out_dir).expanduser().resolve()
+    root = _resolve_non_symlink_dir(out_dir)
     if not root.exists() or not root.is_dir():
         raise GEPAStateError(f"GEPA optimizer output directory not found: {root}")
     assert_no_pickle_artifacts(root)
@@ -281,9 +294,13 @@ def load_gepa_program(
 ) -> Any:
     """Reconstruct an optimized dspy.Module from trusted source + pickle-free JSON state."""
 
-    root = Path(out_dir).expanduser().resolve()
+    root = _resolve_non_symlink_dir(out_dir)
     state = load_gepa_state(root, verify_manifest=verify_manifest)
     manifest_path = root / "manifest.json"
+    if manifest_path.is_symlink():
+        raise GEPAStateError(
+            f"GEPA optimizer manifest cannot be a symlink: {manifest_path}"
+        )
     manifest: dict[str, Any] | None = None
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -302,13 +319,19 @@ def load_gepa_program(
             raise GEPAStateError("GEPA optimizer manifest program.path is empty")
         resolved_program = _require_trusted_program_path(Path(raw_path))
 
-    if (
-        verify_manifest
-        and isinstance(manifest, dict)
-        and isinstance(manifest.get("program"), dict)
-    ):
+    if verify_manifest:
+        if not isinstance(manifest, dict) or not isinstance(
+            manifest.get("program"), dict
+        ):
+            raise GEPAStateError(
+                "GEPA optimizer manifest is missing required program.sha256"
+            )
         expected_sha = str(manifest["program"].get("sha256") or "").strip()
-        if expected_sha and sha256_file(resolved_program) != expected_sha:
+        if not _is_valid_sha256_hex(expected_sha):
+            raise GEPAStateError(
+                "GEPA optimizer manifest is missing a valid program.sha256"
+            )
+        if sha256_file(resolved_program) != expected_sha.lower():
             raise GEPAStateError(
                 "Trusted source program SHA-256 does not match GEPA optimizer manifest"
             )

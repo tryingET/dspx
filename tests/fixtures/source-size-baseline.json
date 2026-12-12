@@ -75,7 +75,7 @@
   "packages/dspx-core/src/dspx/services/program_refinement_gepa_candidate.py": 796,
   "packages/dspx-core/src/dspx/services/program_refinement_gepa_candidate_contracts.py": 957,
   "packages/dspx-core/src/dspx/services/program_refinement_workflow.py": 597,
-  "packages/dspx-core/src/dspx/services/program_runtime_episode.py": 2558,
+  "packages/dspx-core/src/dspx/services/program_runtime_episode.py": 2557,
   "packages/dspx-core/src/dspx/services/program_runtime_traces.py": 1032,
   "packages/dspx-core/src/dspx/services/program_semantic_benchmark.py": 1115,
   "packages/dspx-core/src/dspx/services/program_service.py": 2853,

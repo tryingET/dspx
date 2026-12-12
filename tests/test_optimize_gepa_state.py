@@ -575,3 +575,148 @@ def test_render_pickle_free_gepa_program_supports_pipeline_topology_class(
             sys.modules.pop("module", None)
         else:
             sys.modules["module"] = previous
+
+
+def test_load_gepa_program_rejects_missing_program_sha256_and_symlink_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program_path = tmp_path / "student.py"
+    clean_source = "\n".join(
+        [
+            "import dspy",
+            "",
+            "class Student(dspy.Module):",
+            "    def __init__(self):",
+            "        super().__init__()",
+            "        self.predict = dspy.Predict('question -> answer')",
+            "",
+            "    def forward(self, question: str) -> dspy.Prediction:",
+            "        return self.predict(question=question)",
+            "",
+            "def build_student() -> dspy.Module:",
+            "    return Student()",
+            "",
+        ]
+    )
+    program_path.write_text(clean_source, encoding="utf-8")
+    monkeypatch.setenv("DSPX_TRUSTED_PROGRAM_ROOTS", str(tmp_path))
+    from dspx.services.optimize_gepa_program import (
+        _build_student,
+        _import_program_module,
+    )
+
+    student = cast(Any, _build_student(_import_program_module(program_path)))
+    out_dir = tmp_path / "opt-out"
+    artifact = save_gepa_state(
+        student,
+        out_dir=out_dir,
+        input_keys=["question"],
+        output_keys=["answer"],
+        dspy_version="3.5.0",
+        gepa_version="0.1.4",
+    )
+    valid_manifest = {
+        "program": {"path": str(program_path), "sha256": sha256_file(program_path)},
+        "gepa": {"state_artifact": artifact},
+        "output_payload": optimizer_output_payload_inventory(out_dir),
+    }
+    manifest_path = out_dir / "manifest.json"
+
+    # Drift source and omit/blank/corrupt program.sha256: verified mode must fail closed.
+    program_path.write_text(clean_source + "# drift\n", encoding="utf-8")
+    for bad_program_block in (
+        {"path": str(program_path)},
+        {"path": str(program_path), "sha256": ""},
+        {"path": str(program_path), "sha256": "not-a-sha256"},
+    ):
+        bad_manifest = dict(valid_manifest, program=bad_program_block)
+        manifest_path.write_text(
+            json.dumps(bad_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        with pytest.raises(GEPAStateError, match="program.sha256"):
+            load_gepa_program(out_dir)
+        with pytest.raises(GEPAStateError, match="program.sha256"):
+            load_gepa_program(out_dir, program_path=program_path)
+
+    # Restore valid source + manifest and verify symlinked out_dir root is rejected.
+    program_path.write_text(clean_source, encoding="utf-8")
+    manifest_path.write_text(
+        json.dumps(valid_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    alias = tmp_path / "opt-alias"
+    alias.symlink_to(out_dir, target_is_directory=True)
+    with pytest.raises(GEPAStateError, match="symlink"):
+        load_gepa_state(alias)
+    with pytest.raises(GEPAStateError, match="symlink"):
+        load_gepa_program(alias)
+
+
+def test_protected_snapshot_gepa_materializer_strips_single_module_base_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DSPX_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("DSPX_PROVIDER", "stub")
+    monkeypatch.setenv("MLFLOW_ENABLE", "0")
+    intent = ProgramIntent(
+        name="SnapshotSafeGepaProgram",
+        objective="Classify support ticket urgency.",
+        inputs=["ticket_text"],
+        outputs=["urgency"],
+        metric="exact_match",
+        runtime={"generated_source_profile": "protected_snapshot"},
+    )
+    artifact = materialize_program_from_intent(intent, outdir=tmp_path / "base")
+    base_root = Path(artifact.root_path)
+    previous_sig = sys.modules.get("signature")
+    previous_mod = sys.modules.get("module")
+    try:
+        sys.modules["signature"] = _load_py_module(
+            "signature", base_root / "signature.py"
+        )
+        mod_mod = _load_py_module("module", base_root / "module.py")
+        sys.modules["module"] = mod_mod
+        student = mod_mod.build_student()
+        student.predict.signature = student.predict.signature.with_instructions(
+            "Return exactly high, medium, or low."
+        )
+        state = extract_gepa_state(
+            student,
+            input_keys=["ticket_text"],
+            output_keys=["urgency"],
+            dspy_version="3.5.0",
+            gepa_version="0.1.4",
+        )
+        state_sha = hashlib.sha256(
+            (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        ).hexdigest()
+        rendered = render_pickle_free_gepa_program_code(
+            intent.model_dump(),
+            state=state,
+            state_sha256=state_sha,
+            base_program_code=(base_root / "program.py").read_text(encoding="utf-8"),
+            protected_snapshot=True,
+        )
+        validate_generated_program_snapshot_sources(
+            {
+                "program": rendered,
+                "module": (base_root / "module.py").read_text(encoding="utf-8"),
+                "signature": (base_root / "signature.py").read_text(encoding="utf-8"),
+            }
+        )
+        snap_path = tmp_path / "snapshot_single.py"
+        snap_path.write_text(rendered, encoding="utf-8")
+        rebuilt = _load_py_module("snapshot_single", snap_path).build_program()
+        assert (
+            rebuilt.predict.signature.instructions
+            == "Return exactly high, medium, or low."
+        )
+    finally:
+        if previous_sig is None:
+            sys.modules.pop("signature", None)
+        else:
+            sys.modules["signature"] = previous_sig
+        if previous_mod is None:
+            sys.modules.pop("module", None)
+        else:
+            sys.modules["module"] = previous_mod

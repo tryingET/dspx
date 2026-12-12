@@ -64,7 +64,11 @@ def module_synthesis_evidence_oracle_index_path(
 
 
 def module_synthesis_evidence_oracle_top_k() -> int:
-    return _resolve_limit(None, "DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_TOP_K", 5)
+    raw = (_os.getenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_TOP_K") or "").strip()
+    try:
+        return max(1, int(raw)) if raw else 5
+    except ValueError:
+        return 5
 
 
 DEFAULT_MAX_RECEIPTS_SCANNED = 200
@@ -89,15 +93,11 @@ def resolve_receipt_scan_limits(
     max_receipt_bytes: int | None = None,
     max_total_bytes: int | None = None,
 ) -> tuple[int, int, int]:
-    prefix = "DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_"
+    p, rl = "DSPX_MODULE_SYNTHESIS_EVIDENCE_MAX_", _resolve_limit
     return (
-        _resolve_limit(max_receipts, prefix + "RECEIPTS", DEFAULT_MAX_RECEIPTS_SCANNED),
-        _resolve_limit(
-            max_receipt_bytes, prefix + "RECEIPT_BYTES", DEFAULT_MAX_RECEIPT_BYTES
-        ),
-        _resolve_limit(
-            max_total_bytes, prefix + "TOTAL_BYTES", DEFAULT_MAX_TOTAL_RECEIPT_BYTES
-        ),
+        rl(max_receipts, p + "RECEIPTS", DEFAULT_MAX_RECEIPTS_SCANNED),
+        rl(max_receipt_bytes, p + "RECEIPT_BYTES", DEFAULT_MAX_RECEIPT_BYTES),
+        rl(max_total_bytes, p + "TOTAL_BYTES", DEFAULT_MAX_TOTAL_RECEIPT_BYTES),
     )
 
 
@@ -121,54 +121,54 @@ def select_bounded_receipt_paths(scan_path: Path, *, max_receipts: int) -> list[
 
 
 def load_bounded_receipt_for_evidence(
-    meta_path: Path, *, max_receipt_bytes: int = DEFAULT_MAX_RECEIPT_BYTES
+    meta_path: Path,
+    *,
+    max_receipt_bytes: int = DEFAULT_MAX_RECEIPT_BYTES,
+    remaining_total_bytes: int | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
-    def _fail(
-        code: str, msg: str, stage: str, size: int = 0, **extra: Any
-    ) -> tuple[None, dict[str, Any], int]:
-        err = {
-            "receipt_path": str(meta_path),
-            "code": code,
-            "message": msg,
-            "stage": stage,
-        }
-        err.update(extra)
-        return None, err, size
+    base = {"receipt_path": str(meta_path)}
+    budget_code = "receipt_scan_budget_exceeded"
 
+    def _fail(code: str, msg: str, stage: str, n: int = 0, **kw: Any):
+        return None, {**base, "code": code, "message": msg, "stage": stage, **kw}, n
+
+    rem, lim, n = remaining_total_bytes, max_receipt_bytes, 0
+    if rem is not None and rem <= 0:
+        msg = "receipt scan total byte budget exhausted"
+        return _fail(budget_code, msg, "scan_budget", remaining_bytes=rem)
     try:
-        size = meta_path.stat().st_size
-        if size > max_receipt_bytes:
-            msg = f"receipt size {size} exceeds bound {max_receipt_bytes}"
-            return _fail(
-                "receipt_too_large",
-                msg,
-                "stat",
-                size_bytes=size,
-                max_bytes=max_receipt_bytes,
-            )
-        raw = meta_path.read_text(encoding="utf-8")
+        with meta_path.open("rb") as fh:
+            size = _os.fstat(fh.fileno()).st_size
+            if size > lim:
+                msg = f"receipt size {size} exceeds bound {lim}"
+                kw = {"size_bytes": size, "max_bytes": lim}
+                return _fail("receipt_too_large", msg, "stat", **kw)
+            if rem is not None and size > rem:
+                msg = f"receipt size {size} exceeds remaining budget {rem}"
+                kw = {"size_bytes": size, "remaining_bytes": rem}
+                return _fail(budget_code, msg, "scan_budget", **kw)
+            cap = lim if rem is None or lim <= rem else rem
+            raw_bytes = fh.read(cap + 1)
+            n = len(raw_bytes)
+            if n > cap:
+                is_file = cap == lim
+                code = "receipt_too_large" if is_file else budget_code
+                stage = "read" if is_file else "scan_budget"
+                msg = f"receipt bytes read {n} exceeds bound {cap}"
+                return _fail(code, msg, stage, n, size_bytes=n, max_bytes=cap)
+        raw = raw_bytes.decode("utf-8")
     except Exception as exc:
-        return _fail(
-            "receipt_read_failed", str(exc), "read", error_type=exc.__class__.__name__
-        )
+        et = exc.__class__.__name__
+        return _fail("receipt_read_failed", str(exc), "read", n, error_type=et)
     try:
         loaded = _json.loads(raw)
     except Exception as exc:
-        return _fail(
-            "receipt_invalid_json",
-            str(exc),
-            "parse",
-            size,
-            error_type=exc.__class__.__name__,
-        )
+        et = exc.__class__.__name__
+        return _fail("receipt_invalid_json", str(exc), "parse", n, error_type=et)
     if not isinstance(loaded, dict):
-        return _fail(
-            "receipt_json_not_object",
-            "receipt payload is not a JSON object",
-            "parse",
-            size,
-        )
-    return loaded, None, size
+        msg = "receipt payload is not a JSON object"
+        return _fail("receipt_json_not_object", msg, "parse", n)
+    return loaded, None, n
 
 
 def build_unavailable_synthesis_diagnostics(

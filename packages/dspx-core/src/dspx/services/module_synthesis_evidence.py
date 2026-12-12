@@ -689,12 +689,17 @@ def _receipt_paths(scan_path: Path, *, max_receipts: int) -> list[Path]:
 
 
 def _load_receipt_for_evidence(
-    meta_path: Path, *, max_receipt_bytes: int
+    meta_path: Path,
+    *,
+    max_receipt_bytes: int,
+    remaining_total_bytes: int | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
     from dspx.services.module_governance import load_bounded_receipt_for_evidence
 
     return load_bounded_receipt_for_evidence(
-        meta_path, max_receipt_bytes=max_receipt_bytes
+        meta_path,
+        max_receipt_bytes=max_receipt_bytes,
+        remaining_total_bytes=remaining_total_bytes,
     )
 
 
@@ -5488,26 +5493,21 @@ def retrieve_module_synthesis_evidence(
     total_bytes_read = 0
     scanned_count = 0
     for meta_path in receipt_paths:
-        if total_bytes_read >= total_byte_limit:
-            receipt_scan_errors.append(
-                {
-                    "receipt_path": str(meta_path),
-                    "code": "receipt_scan_budget_exceeded",
-                    "message": f"receipt scan total bytes {total_bytes_read} reached bound {total_byte_limit}",
-                    "bytes_read": total_bytes_read,
-                    "max_total_bytes": total_byte_limit,
-                    "stage": "scan_budget",
-                }
-            )
-            break
-        scanned_count += 1
+        remaining_bytes = max(0, total_byte_limit - total_bytes_read)
         receipt, receipt_load_error, bytes_read = _load_receipt_for_evidence(
-            meta_path, max_receipt_bytes=file_byte_limit
+            meta_path,
+            max_receipt_bytes=file_byte_limit,
+            remaining_total_bytes=remaining_bytes,
         )
         total_bytes_read += bytes_read
         if receipt_load_error is not None:
             receipt_scan_errors.append(receipt_load_error)
+            if receipt_load_error.get("code") == "receipt_scan_budget_exceeded":
+                scanned_count += int(bytes_read > 0)
+                break
+            scanned_count += 1
             continue
+        scanned_count += 1
         if receipt is None or not _exact_match_request(receipt, request):
             continue
         receipt_issue = _exact_match_receipt_issue(meta_path, receipt)

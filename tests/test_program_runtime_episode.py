@@ -1339,3 +1339,55 @@ def test_generic_runtime_does_not_restore_dspy_lm_auth(
     error = provider["error"]
     assert isinstance(error, dict)
     assert "unsupported" in json.dumps(error)
+
+
+def test_configure_provider_nested_teardown_and_unhashable_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dspy
+
+    monkeypatch.setenv("DSPX_PROVIDER", "stub")
+    monkeypatch.setenv("MLFLOW_ENABLE", "0")
+    orig_lm = getattr(dspy.settings, "lm", None)
+    orig_adapter = getattr(dspy.settings, "adapter", None)
+
+    class _UnhashableAdapter(dspy.JSONAdapter):
+        __hash__ = None
+
+    try:
+        dspy.configure(lm=orig_lm, adapter=None)
+        s1, l1, p1 = runtime_episode_service._configure_provider()
+        assert s1["status"] == "configured"
+        outer_adapter = dspy.settings.adapter
+        assert outer_adapter is not None
+
+        s2, l2, p2 = runtime_episode_service._configure_provider()
+        assert s2["status"] == "configured"
+        assert dspy.settings.adapter is outer_adapter
+
+        runtime_episode_service._close_runtime_provider(l2, p2)
+        assert dspy.settings.adapter is outer_adapter
+        assert dspy.settings.lm is l1
+
+        runtime_episode_service._close_runtime_provider(l1, p1)
+        assert dspy.settings.adapter is None
+        assert dspy.settings.lm is orig_lm
+
+        custom = _UnhashableAdapter()
+        dspy.configure(lm=orig_lm, adapter=custom)
+        s3, l3, p3 = runtime_episode_service._configure_provider()
+        assert s3["status"] == "configured"
+        runtime_episode_service._close_runtime_provider(l3, p3)
+        assert dspy.settings.lm is orig_lm
+        assert dspy.settings.adapter is custom
+
+        # Outer installs default adapter, mid-flight caller swaps to unhashable custom.
+        dspy.configure(lm=orig_lm, adapter=None)
+        s4, l4, p4 = runtime_episode_service._configure_provider()
+        assert s4["status"] == "configured"
+        dspy.configure(adapter=custom)
+        runtime_episode_service._close_runtime_provider(l4, p4)
+        assert dspy.settings.lm is orig_lm
+        assert dspy.settings.adapter is custom
+    finally:
+        dspy.configure(lm=orig_lm, adapter=orig_adapter)

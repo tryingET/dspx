@@ -816,7 +816,8 @@ def _prediction_mapping(prediction: object) -> dict[str, object]:
     return {}
 
 
-_RUNTIME_INSTALLED_ADAPTERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_RUNTIME_ADAPTER_LOCK = threading.Lock()
+_RUNTIME_INSTALLED_ADAPTER_BY_LM: dict[int, Any] = {}
 
 
 def default_program_runtime_adapter() -> Any:
@@ -863,19 +864,19 @@ def _configure_provider() -> tuple[dict[str, object], object | None, object | No
         evidence = provider_effect_evidence_from_instance(lm)
         if getattr(dspy.settings, "adapter", None) is None:
             runtime_adapter = default_program_runtime_adapter()
-            _RUNTIME_INSTALLED_ADAPTERS.add(runtime_adapter)
             dspy.configure(lm=lm, adapter=runtime_adapter)
+            with _RUNTIME_ADAPTER_LOCK:
+                _RUNTIME_INSTALLED_ADAPTER_BY_LM[id(lm)] = runtime_adapter
+            if hasattr(lm, "__weakref__"):
+                weakref.finalize(lm, _RUNTIME_INSTALLED_ADAPTER_BY_LM.pop, id(lm), None)
         else:
             dspy.configure(lm=lm)
-        return (
-            {
-                "status": "configured",
-                "metadata": metadata,
-                "effect_evidence": evidence,
-            },
-            lm,
-            previous_lm,
-        )
+        configured: dict[str, object] = {
+            "status": "configured",
+            "metadata": metadata,
+            "effect_evidence": evidence,
+        }
+        return configured, lm, previous_lm
     except Exception as exc:
         if lm is not None:
             _close_runtime_provider(lm, previous_lm)
@@ -914,12 +915,10 @@ def _close_runtime_provider(lm: object | None, previous_lm: object | None) -> No
     from dspx.openai_compatible_provider import OpenAICompatibleProvider
 
     try:
+        with _RUNTIME_ADAPTER_LOCK:
+            installed = _RUNTIME_INSTALLED_ADAPTER_BY_LM.pop(id(lm), None)
         current_adapter = getattr(dspy.settings, "adapter", None)
-        if (
-            current_adapter is not None
-            and current_adapter in _RUNTIME_INSTALLED_ADAPTERS
-        ):
-            _RUNTIME_INSTALLED_ADAPTERS.discard(current_adapter)
+        if installed is not None and current_adapter is installed:
             dspy.configure(lm=previous_lm, adapter=None)
         else:
             dspy.configure(lm=previous_lm)

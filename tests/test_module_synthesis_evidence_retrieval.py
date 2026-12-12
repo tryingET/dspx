@@ -673,8 +673,80 @@ def test_retrieve_module_synthesis_evidence_enforces_total_byte_budget_and_env(
         oracle_index_path=tmp_path / "missing.db",
     )
 
-    assert bundle.receipts_scanned == 2
+    assert bundle.receipts_scanned == 1
     assert any(
         err["code"] == "receipt_scan_budget_exceeded" and err["stage"] == "scan_budget"
         for err in bundle.receipt_scan_errors
     )
+
+
+def test_retrieve_module_synthesis_evidence_hard_byte_budget_utf8_and_top_k(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dspx.services.module_governance import module_synthesis_evidence_oracle_top_k
+
+    # 1. oracle_top_k <= 0 clamps to 1; blank/invalid defaults to 5.
+    for raw, expected in (("0", 1), ("-3", 1), ("", 5), ("bad", 5), ("9", 9)):
+        monkeypatch.setenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_TOP_K", raw)
+        assert module_synthesis_evidence_oracle_top_k() == expected
+    monkeypatch.delenv("DSPX_MODULE_SYNTHESIS_EVIDENCE_ORACLE_TOP_K", raising=False)
+
+    spec = ModuleSpec(
+        name="Summarizer",
+        description="Summarizes text",
+        inputs=["text"],
+        outputs=["summary"],
+        options={"template_version": "simple-v1"},
+    )
+
+    # 2. Single 1000B file under max_total_bytes=1 must read 0 bytes.
+    one_dir = tmp_path / "one"
+    one_dir.mkdir()
+    (one_dir / "a.py.meta.json").write_bytes(b"{" + b" " * 998 + b"}")
+    b1 = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=one_dir,
+        oracle_index_path=tmp_path / "missing.db",
+        max_total_bytes=1,
+    )
+    assert b1.receipts_scanned == 0
+    assert [e["code"] for e in b1.receipt_scan_errors] == [
+        "receipt_scan_budget_exceeded"
+    ]
+
+    # 3. 3x300B invalid UTF-8 under max_total_bytes=500 charges 300B on decode failure
+    #    and halts before reading the 2nd file.
+    bad_dir = tmp_path / "bad_utf8"
+    bad_dir.mkdir()
+    for idx in range(3):
+        (bad_dir / f"bad{idx}.py.meta.json").write_bytes(b"\xff" * 300)
+    b2 = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=bad_dir,
+        oracle_index_path=tmp_path / "missing.db",
+        max_total_bytes=500,
+    )
+    assert b2.receipts_scanned == 1
+    assert [e["code"] for e in b2.receipt_scan_errors] == [
+        "receipt_read_failed",
+        "receipt_scan_budget_exceeded",
+    ]
+
+    # 4. 3x1000B invalid UTF-8 under max_total_bytes=500 reads 0 bytes.
+    big_bad = tmp_path / "big_bad_utf8"
+    big_bad.mkdir()
+    for idx in range(3):
+        (big_bad / f"big{idx}.py.meta.json").write_bytes(b"\xff" * 1000)
+    b3 = retrieve_module_synthesis_evidence(
+        spec,
+        use_signature=False,
+        receipts_path=big_bad,
+        oracle_index_path=tmp_path / "missing.db",
+        max_total_bytes=500,
+    )
+    assert b3.receipts_scanned == 0
+    assert [e["code"] for e in b3.receipt_scan_errors] == [
+        "receipt_scan_budget_exceeded"
+    ]

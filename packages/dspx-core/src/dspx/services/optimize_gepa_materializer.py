@@ -273,15 +273,17 @@ def verify_optimizer_output() -> dict[str, Any]:
 """
 
 
-def _extract_base_program_factory(base_program_code: str | None) -> tuple[str, bool]:
-    """Return (factory_callable_name, needs_module_student_import)."""
+def _extract_base_program_factory(
+    base_program_code: str | None,
+) -> tuple[str, bool, bool]:
+    """Return (factory_callable_name, needs_module_student_import, defines_factory_class)."""
 
     if not base_program_code:
-        return "build_module_student", True
+        return "build_module_student", True, False
     try:
         tree = ast.parse(base_program_code)
     except SyntaxError:
-        return "build_module_student", False
+        return "build_module_student", False, False
 
     defined_classes = {
         node.name for node in tree.body if isinstance(node, ast.ClassDef)
@@ -303,9 +305,11 @@ def _extract_base_program_factory(base_program_code: str | None) -> tuple[str, b
                     and not stmt.value.keywords
                 ):
                     factory = stmt.value.func.id
-                    if factory in defined_classes or factory in imported_names:
-                        return factory, False
-    return "build_module_student", "build_module_student" not in imported_names
+                    if factory in defined_classes:
+                        return factory, False, True
+                    if factory in imported_names:
+                        return factory, False, False
+    return "build_module_student", "build_module_student" not in imported_names, False
 
 
 def _intent_summary_block(name: str, quality_criteria: list[Any]) -> str:
@@ -343,9 +347,14 @@ def render_pickle_free_gepa_program_code(
     constraints = list(intent.get("constraints") or [])
     metric = str(intent.get("metric") or "unspecified")
     quality_criteria = list(intent.get("quality_criteria") or [])
-    factory_name, needs_student_import = _extract_base_program_factory(
-        base_program_code
+    factory_name, needs_student_import, defines_factory_class = (
+        _extract_base_program_factory(base_program_code)
     )
+    include_base_prefix = base_program_code is not None and (
+        not protected_snapshot or defines_factory_class
+    )
+    if not include_base_prefix and factory_name == "build_module_student":
+        needs_student_import = True
 
     validated_state = validate_gepa_state(state) if state is not None else None
     normalized_sha = str(state_sha256 or "").strip()
@@ -397,7 +406,7 @@ def render_pickle_free_gepa_program_code(
         )
         return (
             rendered
-            if base_program_code is None
+            if not include_base_prefix or base_program_code is None
             else base_program_code.rstrip() + "\n\n" + rendered
         )
 
